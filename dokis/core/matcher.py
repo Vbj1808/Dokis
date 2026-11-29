@@ -65,6 +65,16 @@ def _cosine_similarity(
     return (a_norm @ b_norm.T).astype(np.float64)  # type: ignore[no-any-return]
 
 
+def _unsupported_claim(text: str) -> Claim:
+    return Claim(
+        text=text,
+        supported=False,
+        confidence=0.0,
+        source_chunk=None,
+        source_url=None,
+    )
+
+
 class ClaimMatcher:
     """Matches atomic claim strings to their most likely source chunk.
 
@@ -137,9 +147,12 @@ class ClaimMatcher:
 
         Returns:
             A Claim for every input claim string, in the same order.
-            Returns an empty list if either claims or chunks is empty.
+            Returns an empty list only when ``claims`` is empty. When
+            ``chunks`` is empty every claim is preserved as unsupported
+            (``supported=False``, ``confidence=0.0``, no source) - claims
+            with no evidence are never dropped.
         """
-        if not claims or not chunks:
+        if not claims:
             return []
         if len(chunks) > _MAX_CHUNKS:
             raise ValueError(
@@ -153,6 +166,13 @@ class ClaimMatcher:
                 f"({_MAX_CLAIMS}). Truncate the response or raise "
                 "DOKIS_MAX_CLAIMS to override."
             )
+        if not chunks:
+            logger.warning(
+                "Dokis: %d claim(s) extracted but no chunks were supplied. "
+                "Marking all claims as unsupported (no evidence).",
+                len(claims),
+            )
+            return [_unsupported_claim(text) for text in claims]
         if self._config.matcher == "semantic":
             return self._match_semantic(claims, chunks)
         return self._match_bm25(claims, chunks)
@@ -227,7 +247,7 @@ class ClaimMatcher:
                 doc_indices[0], dtype=np.int64
             )
 
-            max_score = float(scores_1d.max()) if scores_1d.size > 0 else 0.0
+            max_score = float(np.max(scores_1d)) if scores_1d.size > 0 else 0.0
 
             if max_score < _MIN_BM25_RAW_SCORE:
                 # Raw score below floor - stopword-only overlap or empty corpus.
@@ -245,7 +265,7 @@ class ClaimMatcher:
 
             # Raw score clears floor - normalise to [0.0, 1.0] and apply threshold.
             normalised = scores_1d / max_score
-            best_rank = int(normalised.argmax())
+            best_rank = int(np.argmax(normalised))
             best_orig_idx = int(indices_1d[best_rank])  # original chunk index
             best_score = float(normalised[best_rank])
             supported = best_score >= threshold

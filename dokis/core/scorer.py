@@ -16,10 +16,11 @@ class ComplianceScorer:
     The compliance rate is ``supported_claims / total_claims``. A result
     passes when the rate meets or exceeds ``config.min_citation_rate``.
 
-    An empty claim list is treated as fully compliant (rate ``1.0``,
-    ``passed=True``). A WARNING is logged so the caller is aware that
-    no claims were evaluated — this is a recoverable edge case, not an
-    error.
+    An empty claim list fails closed (rate ``0.0``, ``passed=False``): with
+    nothing evaluated the rate is undefined, and an extraction failure must
+    never look like successful verification. A WARNING is logged. The
+    middleware reports the explicit outcome via
+    :class:`~dokis.models.VerificationStatus`.
 
     Args:
         config: Runtime configuration. Uses ``min_citation_rate`` for the
@@ -40,15 +41,16 @@ class ComplianceScorer:
             A two-tuple ``(compliance_rate, passed)`` where
             ``compliance_rate`` is a float in ``[0.0, 1.0]`` and
             ``passed`` is ``True`` when
-            ``compliance_rate >= config.min_citation_rate``.
+            ``compliance_rate >= config.min_citation_rate``. Returns
+            ``(0.0, False)`` for an empty claim list.
         """
         if not claims:
             logger.warning(
                 "Dokis: no claims were extracted from the response. "
-                "Scoring as fully compliant (1.0). "
+                "Compliance is undefined; scoring as not passed (0.0). "
                 "Check that the response is non-empty and the extractor is working."
             )
-            return 1.0, True
+            return 0.0, False
 
         supported = sum(1 for c in claims if c.supported)
         rate = supported / len(claims)

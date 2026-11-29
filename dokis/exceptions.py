@@ -26,9 +26,17 @@ class ComplianceViolation(Exception):
             f"{len(result.violations)} unsupported claim(s). "
             f"Freshness passed: {result.freshness_passed}. "
             f"Trust passed: {result.trust_passed}. "
+            f"Verification status: {result.verification_status.value}"
+            f"{_format_reasons(result)}. "
             f"Enforcement verdict: {result.enforcement_verdict}. "
             f"Policy issues: {', '.join(result.policy_issues) or 'none'}."
         )
+
+
+def _format_reasons(result: ProvenanceResult) -> str:
+    if not result.verification_reasons:
+        return ""
+    return f" ({', '.join(r.value for r in result.verification_reasons)})"
 
 
 class DomainViolation(Exception):

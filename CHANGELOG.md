@@ -5,6 +5,45 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Explicit verification outcomes** - `ProvenanceResult.verification_status`
+  (`VerificationStatus`: `verified`, `failed`, `indeterminate`,
+  `not_applicable`) and `ProvenanceResult.verification_reasons`
+  (`VerificationReason`: `empty_response`, `no_claims_extracted`,
+  `no_evidence`, `insufficient_support`, `stale_evidence`). Both enums are
+  exported from `dokis`.
+- **`Config.no_claims_policy`** - `"indeterminate"` (default) or
+  `"not_applicable"` for non-empty responses with no extracted claims.
+
+### Fixed
+
+- **Fail-open audit with no evidence** - `ClaimMatcher.match()` dropped every
+  claim when no chunks were supplied, so the scorer saw an empty list and
+  reported 100% compliance. Claims are now preserved as unsupported and the
+  audit is `indeterminate` / `no_evidence`. Applies when no chunks are passed,
+  when every chunk is blocked by the allowlist, and when all chunks are blank.
+- **Fail-open audit with no claims** - `ComplianceScorer.score([])` returned
+  `(1.0, True)`. It now returns `(0.0, False)`; empty responses and responses
+  with no extracted claims are `indeterminate` and fail trust.
+- **Trust report** - the CLI no longer prints `[PASS] no claims were
+  extracted`; it shows the verification status, reasons, and
+  `Support compliance: n/a` when nothing was evaluated.
+
+### Changed (behavior)
+
+- Audits that previously passed vacuously now fail: `passed`,
+  `trust_passed` are `False`, `enforcement_verdict` is `audit_failed` /
+  `guardrail_failed`, `enforce` mode raises `ComplianceViolation`, and the CLI
+  exits `1`. `passed` is `False` for indeterminate outcomes even when
+  `min_citation_rate=0.0`. **Migration:** if your pipeline legitimately
+  produces non-factual responses, set `no_claims_policy="not_applicable"`;
+  branch on `verification_status` instead of `compliance_rate` when no claims
+  were evaluated.
+- `ComplianceViolation` messages include the verification status and reasons.
+
 ## [0.3.0] - 2026-04-27
 
 ### Added

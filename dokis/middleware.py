@@ -18,6 +18,8 @@ from dokis.models import (
     ClaimVerdict,
     ProvenanceResult,
     SourceFreshness,
+    VerificationReason,
+    VerificationStatus,
 )
 
 
@@ -88,6 +90,12 @@ class ProvenanceMiddleware:
            the configured matcher.
         4. **Scorer** - compute the overall ``compliance_rate`` and
            ``passed`` verdict.
+        5. **Verification outcome** - resolve an explicit
+           :class:`~dokis.models.VerificationStatus` with machine-readable
+           :class:`~dokis.models.VerificationReason` values. Audits that
+           could not evaluate claims against evidence (empty response, no
+           extracted claims, no usable evidence) are ``INDETERMINATE`` and
+           never pass trust.
 
         No LLM calls are made in the default configuration. Output is
         deterministic for identical input.
@@ -109,7 +117,12 @@ class ProvenanceMiddleware:
         Raises:
             :class:`~dokis.exceptions.ComplianceViolation`: When
                 ``config.enforcement_mode="enforce"`` and the result does not
-                pass. The exception always carries the full result.
+                pass (including ``INDETERMINATE`` outcomes). The exception
+                always carries the full result.
+
+        Errors raised by the extractor (e.g. a failing ``llm_fn``) or matcher
+        (e.g. input size limits) propagate unchanged; they are never
+        converted into a passing result.
         """
         # 1. Enforce domain allowlist.
         clean_chunks, blocked_source_details = self.enforcer.inspect(chunks)
@@ -117,15 +130,42 @@ class ProvenanceMiddleware:
         # 2. Extract atomic claims from the response.
         claim_texts = self.extractor.extract(response)
 
-        # 3. Match claims to supporting chunks.
-        claims = self.matcher.match(claim_texts, clean_chunks)
+        # 3. Match claims to supporting chunks. Blank chunks are not evidence;
+        # with no usable evidence the matcher preserves every claim as
+        # unsupported instead of dropping it.
+        has_evidence = any(chunk.content.strip() for chunk in clean_chunks)
+        claims = self.matcher.match(claim_texts, clean_chunks if has_evidence else [])
+        if len(claims) != len(claim_texts):
+            raise RuntimeError(
+                f"Dokis: matcher returned {len(claims)} claim(s) for "
+                f"{len(claim_texts)} extracted claim(s). Refusing to score a "
+                "partial claim set."
+            )
         source_freshness_details = self._build_source_freshness_details(clean_chunks)
         claims = self._apply_freshness(claims, source_freshness_details)
 
         # 4. Score compliance.
-        compliance_rate, passed = self.scorer.score(claims)
+        compliance_rate, support_passed = self.scorer.score(claims)
         freshness_passed = self._freshness_passed(claims)
-        trust_passed = passed and freshness_passed
+
+        # 5. Resolve the explicit verification outcome.
+        verification_status, verification_reasons = self._resolve_verification(
+            response=response,
+            claims=claims,
+            has_evidence=has_evidence,
+            support_passed=support_passed,
+            freshness_passed=freshness_passed,
+        )
+        if verification_status is VerificationStatus.NOT_APPLICABLE:
+            passed = True
+        elif verification_status is VerificationStatus.INDETERMINATE:
+            passed = False
+        else:
+            passed = support_passed
+        trust_passed = verification_status in (
+            VerificationStatus.VERIFIED,
+            VerificationStatus.NOT_APPLICABLE,
+        )
 
         result = ProvenanceResult(
             response=response,
@@ -135,7 +175,7 @@ class ProvenanceMiddleware:
             blocked_sources=[entry.url for entry in blocked_source_details],
             blocked_source_details=blocked_source_details,
             source_freshness_details=source_freshness_details,
-            claim_verdicts=self._build_claim_verdicts(claims),
+            claim_verdicts=self._build_claim_verdicts(claims, has_evidence),
             policy_issues=self._build_policy_issues(
                 blocked_source_details=blocked_source_details,
                 claims=claims,
@@ -156,6 +196,8 @@ class ProvenanceMiddleware:
             freshness_enabled=self.config.max_source_age_days is not None,
             freshness_passed=freshness_passed,
             trust_passed=trust_passed,
+            verification_status=verification_status,
+            verification_reasons=verification_reasons,
             max_source_age_days=self.config.max_source_age_days,
             stale_source_action=(
                 self.config.stale_source_action
@@ -175,7 +217,51 @@ class ProvenanceMiddleware:
 
         return result
 
-    def _build_claim_verdicts(self, claims: list[Claim]) -> list[ClaimVerdict]:
+    def _resolve_verification(
+        self,
+        *,
+        response: str,
+        claims: list[Claim],
+        has_evidence: bool,
+        support_passed: bool,
+        freshness_passed: bool,
+    ) -> tuple[VerificationStatus, list[VerificationReason]]:
+        """Return the explicit audit outcome and its machine-readable reasons.
+
+        Precedence: anything that prevented claims from being evaluated
+        against evidence yields ``INDETERMINATE`` (or ``NOT_APPLICABLE`` when
+        the caller opted in for claim-free responses). Only fully evaluated
+        audits can be ``VERIFIED`` or ``FAILED``.
+        """
+        reasons: list[VerificationReason] = []
+        response_empty = not response.strip()
+        if response_empty:
+            reasons.append(VerificationReason.EMPTY_RESPONSE)
+        elif not claims:
+            reasons.append(VerificationReason.NO_CLAIMS_EXTRACTED)
+        if not has_evidence:
+            reasons.append(VerificationReason.NO_EVIDENCE)
+
+        if reasons:
+            if (
+                not response_empty
+                and not claims
+                and self.config.no_claims_policy == "not_applicable"
+            ):
+                return VerificationStatus.NOT_APPLICABLE, reasons
+            return VerificationStatus.INDETERMINATE, reasons
+
+        if not support_passed:
+            reasons.append(VerificationReason.INSUFFICIENT_SUPPORT)
+        if not freshness_passed:
+            reasons.append(VerificationReason.STALE_EVIDENCE)
+        if reasons:
+            return VerificationStatus.FAILED, reasons
+        return VerificationStatus.VERIFIED, reasons
+
+    def _build_claim_verdicts(
+        self, claims: list[Claim], has_evidence: bool = True
+    ) -> list[ClaimVerdict]:
         """Return a compact, report-oriented view of claim support status."""
         verdicts: list[ClaimVerdict] = []
         for claim in claims:
@@ -191,7 +277,11 @@ class ProvenanceMiddleware:
                     supporting_url=claim.source_url if supported else None,
                     source_date=claim.source_date,
                     source_age_days=claim.source_age_days,
-                    note=(self._claim_note(claim, supported)),
+                    note=(
+                        self._claim_note(claim, supported)
+                        if has_evidence
+                        else "No evidence was available to evaluate this claim."
+                    ),
                 )
             )
         return verdicts
