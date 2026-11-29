@@ -247,7 +247,7 @@ class ClaimMatcher:
                 doc_indices[0], dtype=np.int64
             )
 
-            max_score = float(scores_1d.max()) if scores_1d.size > 0 else 0.0
+            max_score = float(np.max(scores_1d)) if scores_1d.size > 0 else 0.0
 
             if max_score < _MIN_BM25_RAW_SCORE:
                 # Raw score below floor - stopword-only overlap or empty corpus.
@@ -265,7 +265,7 @@ class ClaimMatcher:
 
             # Raw score clears floor - normalise to [0.0, 1.0] and apply threshold.
             normalised = scores_1d / max_score
-            best_rank = int(normalised.argmax())
+            best_rank = int(np.argmax(normalised))
             best_orig_idx = int(indices_1d[best_rank])  # original chunk index
             best_score = float(normalised[best_rank])
             supported = best_score >= threshold
