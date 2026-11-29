@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dokis"
-version = "0.3.0"
+version = "0.4.0"
 description = "Trust reporting and provenance enforcement for RAG pipelines. Audits claim grounding, source allowlists, and trust failures without an LLM call."
 readme = "README.md"
 requires-python = ">=3.10"

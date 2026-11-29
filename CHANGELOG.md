@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-11-29
 
 ### Added
 
@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Trust report** - the CLI no longer prints `[PASS] no claims were
   extracted`; it shows the verification status, reasons, and
   `Support compliance: n/a` when nothing was evaluated.
+- **Type-checking with newer NumPy stubs** - `ClaimMatcher` uses
+  `np.max` / `np.argmax` so `mypy --strict` passes on Python 3.12.
 
 ### Changed (behavior)
 
@@ -91,7 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   benchmark summary now reports `claimify` at 0.742 precision, 0.881 recall,
   and 0.805 F1 on the public factual-claim selection labels.
 
-## [0.1.3]
+## [0.2.0]
 
 ### Added
 
@@ -354,9 +356,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   internals with `unittest.mock` have been migrated to `pytest`'s `monkeypatch`
   fixture for consistency with the rest of the test suite.
 
+[0.4.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.2.0
-[0.1.3]: https://github.com/Vbj1808/dokis/releases/tag/v0.1.3
 [0.1.2]: https://github.com/Vbj1808/dokis/releases/tag/v0.1.2
 [0.1.1]: https://github.com/Vbj1808/dokis/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.1.0
