@@ -9,7 +9,13 @@ import textwrap
 from urllib.parse import urlparse
 
 from dokis.config import Config
-from dokis.models import BlockedSource, Chunk, ProvenanceResult
+from dokis.models import (
+    BlockedSource,
+    Chunk,
+    ProvenanceResult,
+    VerificationReason,
+    VerificationStatus,
+)
 
 _ANSI_RESET = "\033[0m"
 _ANSI_BOLD = "\033[1m"
@@ -23,6 +29,22 @@ _BLOCK_REASON_LABELS = {
     "domain_not_allowlisted": "Domain not on the allowlist",
     "malformed_source_url": "Source URL is malformed",
     "missing_source_url": "Source URL is missing",
+}
+
+_VERIFICATION_REASON_LABELS = {
+    VerificationReason.EMPTY_RESPONSE: "empty_response: the response was empty",
+    VerificationReason.NO_CLAIMS_EXTRACTED: (
+        "no_claims_extracted: no claims were extracted, so nothing was verified"
+    ),
+    VerificationReason.NO_EVIDENCE: (
+        "no_evidence: no allowed evidence was available to evaluate claims"
+    ),
+    VerificationReason.INSUFFICIENT_SUPPORT: (
+        "insufficient_support: supported claims are below min_citation_rate"
+    ),
+    VerificationReason.STALE_EVIDENCE: (
+        "stale_evidence: supporting evidence failed the freshness policy"
+    ),
 }
 
 _POLICY_ISSUE_LABELS = {
@@ -96,6 +118,8 @@ def _render_summary(
         f"Enforcement mode: {_safe_text(result.enforcement_mode)}",
         "Enforcement verdict: "
         f"{_format_enforcement_verdict(result.enforcement_verdict, use_color)}",
+        "Verification status: "
+        f"{_format_verification_status(result.verification_status, use_color)}",
         f"Support passed: {_format_bool(result.passed, use_color)}",
         f"Freshness passed: {_format_bool(result.freshness_passed, use_color)}",
         f"Trust passed: {_format_bool(result.trust_passed, use_color)}",
@@ -116,10 +140,15 @@ def _render_policy_issues(
     use_color: bool,
 ) -> str:
     lines = [_section_heading("Policy Issues", use_color)]
-    if not result.policy_issues:
+    if not result.policy_issues and not result.verification_reasons:
         lines.append(_style("[PASS]", _ANSI_GREEN, use_color) + " none")
         return "\n".join(lines)
 
+    for reason in result.verification_reasons:
+        label = _style("[VERIFICATION]", _ANSI_YELLOW, use_color)
+        lines.extend(
+            _wrap_lines(f"{label} {_VERIFICATION_REASON_LABELS[reason]}", width)
+        )
     for issue in result.policy_issues:
         label = _style("[ISSUE]", _ANSI_YELLOW, use_color)
         lines.extend(_wrap_lines(f"{label} {_POLICY_ISSUE_LABELS[issue]}", width))
@@ -204,10 +233,11 @@ def _render_claims(
     lines = [_section_heading("Claim Verdicts", use_color)]
 
     if not result.claim_verdicts:
-        lines.append(
-            _style("[PASS]", _ANSI_GREEN, use_color)
-            + " no claims were extracted from the response"
-        )
+        if result.verification_status is VerificationStatus.NOT_APPLICABLE:
+            badge = _style("[NOT APPLICABLE]", _ANSI_YELLOW, use_color)
+        else:
+            badge = _style("[INDETERMINATE]", _ANSI_RED, use_color)
+        lines.append(f"{badge} no claims were extracted from the response")
         return "\n".join(lines)
 
     for verdict in result.claim_verdicts:
@@ -232,10 +262,15 @@ def _render_final_trust(
 ) -> str:
     status = "PASSED" if result.trust_passed else "FAILED"
     status_style = _ANSI_GREEN if result.trust_passed else _ANSI_RED
+    compliance = (
+        f"{result.compliance_rate:.1%}"
+        if result.claims
+        else "n/a (no claims evaluated)"
+    )
     lines = [
         _section_heading("Final Trust", use_color),
         _wrap_lines(
-            f"Support compliance: {result.compliance_rate:.1%} "
+            f"Support compliance: {compliance} "
             f"(required: {result.min_citation_rate:.1%})",
             width,
         )[0],
@@ -267,6 +302,15 @@ def _format_enforcement_verdict(verdict: str, use_color: bool) -> str:
     if verdict == "passed":
         return _style(verdict, _ANSI_GREEN + _ANSI_BOLD, use_color)
     return _style(verdict, _ANSI_RED + _ANSI_BOLD, use_color)
+
+
+def _format_verification_status(status: VerificationStatus, use_color: bool) -> str:
+    passing = status in (VerificationStatus.VERIFIED, VerificationStatus.NOT_APPLICABLE)
+    return _style(
+        status.value,
+        (_ANSI_GREEN if passing else _ANSI_RED) + _ANSI_BOLD,
+        use_color,
+    )
 
 
 def _format_bool(value: bool, use_color: bool) -> str:

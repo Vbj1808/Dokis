@@ -76,6 +76,7 @@ result = dokis.audit(query, chunks, response)
 print(result.compliance_rate)   # 0.91
 print(result.passed)            # True
 print(result.trust_passed)      # True
+print(result.verification_status)  # "verified" | "failed" | "indeterminate" | "not_applicable"
 print(result.provenance_map)    # {"Aspirin inhibits...": "https://pubmed.com/1"}
 print(result.violations)        # claims with no source
 print(result.claim_verdicts)    # supported_fresh / supported_stale / unsupported
@@ -207,9 +208,17 @@ dokis.Config(
     max_source_age_days = None,         # optional freshness policy
     stale_source_action = "warn",       # "warn" | "fail"
     source_date_metadata_key = None,    # optional metadata key override
+    no_claims_policy  = "indeterminate",  # "indeterminate" | "not_applicable"
     domain            = None,
 )
 ```
+
+`no_claims_policy` controls non-empty responses from which no claims were
+extracted. The default (`"indeterminate"`) fails trust because Dokis cannot
+tell non-factual text from an extraction miss. Set `"not_applicable"` only if
+your pipeline legitimately produces non-factual responses (greetings,
+refusals, clarifying questions) and you accept that an extraction miss will
+then pass.
 
 `fail_on_violation` still works as a backwards-compatible alias for
 `enforcement_mode="enforce"`, but `enforcement_mode` is the recommended
@@ -288,6 +297,8 @@ result.compliance_rate   # float
 result.passed            # bool - support/compliance only
 result.freshness_passed  # bool
 result.trust_passed      # bool - final trust outcome
+result.verification_status   # VerificationStatus - explicit outcome (see below)
+result.verification_reasons  # list[VerificationReason] - machine-readable why
 result.violations        # list[Claim] (derived unsupported claims)
 result.stale_claims      # list[Claim] (derived supported-but-stale claims)
 result.provenance_map    # dict[claim_text, source_url] (derived supported claims)
@@ -328,6 +339,33 @@ verdict.note             # str | None
 
 record = result.model_dump_json()  # fully JSON-serialisable trust report
 ```
+
+### Verification outcomes
+
+Dokis never reports success when claims were not evaluated against evidence.
+
+| `verification_status` | Meaning | `trust_passed` |
+|---|---|---|
+| `verified` | Claims were evaluated against evidence and met `min_citation_rate` and freshness policy. | `True` |
+| `failed` | Claims were evaluated but missed policy (`insufficient_support`, `stale_evidence`). | `False` |
+| `indeterminate` | Verification could not be completed (`empty_response`, `no_claims_extracted`, `no_evidence`). | `False` |
+| `not_applicable` | Non-empty response with no extracted claims, and `no_claims_policy="not_applicable"`. | `True` |
+
+- **No evidence** (no chunks, all chunks blocked by the allowlist, or only
+  blank chunks): every extracted claim is preserved with `supported=False`,
+  `confidence=0.0` and no source - "not shown to be supported", not "false".
+  `passed` and `trust_passed` are `False` even when `min_citation_rate=0.0`.
+- **No claims extracted / empty response**: `compliance_rate` is undefined and
+  reported as `0.0` (never `1.0`) so numeric checks fail closed.
+- `enforcement_mode="enforce"` raises `ComplianceViolation` for both `failed`
+  and `indeterminate`; `audit`/`guardrail` return the result with a failing
+  `enforcement_verdict`. The CLI exits `1` for both.
+- Extractor and matcher errors (e.g. a failing `llm_fn`) propagate as
+  exceptions; they are never turned into a result.
+
+Dokis grounding uses BM25 (or embedding) similarity. A `verified` outcome means
+claims are lexically/semantically grounded in allowed sources - not that the
+sources logically entail them.
 
 ---
 

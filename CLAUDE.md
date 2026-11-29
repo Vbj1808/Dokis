@@ -381,7 +381,9 @@ def match(self, claims: list[str], chunks: list[Chunk]) -> list[Claim]
   `config.model` once at `__init__`. Batch-encodes claims and chunks.
   Computes `(n_claims × n_chunks)` similarity matrix via pure numpy.
   Requires `pip install dokis[semantic]`.
-- Empty claims or empty chunks → returns `[]` immediately.
+- Empty claims → returns `[]` immediately. Empty chunks → every claim is
+  preserved as unsupported (`supported=False`, `confidence=0.0`) - claims
+  with no evidence are never dropped.
 - Raises `ValueError` when `len(chunks) > _MAX_CHUNKS` or
   `len(claims) > _MAX_CLAIMS` (overridable via env vars).
 
@@ -392,7 +394,9 @@ def score(self, claims: list[Claim]) -> tuple[float, bool]
 ```
 
 - `rate = supported / total`. `passed = rate >= config.min_citation_rate`.
-- Empty claims → returns `(1.0, True)` with a `WARNING`. Never divides by zero.
+- Empty claims → returns `(0.0, False)` with a `WARNING` (fail closed; the
+  rate is undefined). Never divides by zero. The middleware reports the
+  explicit outcome via `verification_status` / `verification_reasons`.
 
 ### `middleware.py` - `ProvenanceMiddleware`
 

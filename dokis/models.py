@@ -3,9 +3,57 @@
 from __future__ import annotations
 
 from datetime import date
+from enum import Enum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+
+class VerificationStatus(str, Enum):
+    """Overall outcome of a provenance audit.
+
+    - ``VERIFIED``: claims were evaluated against evidence and satisfied the
+      configured support and freshness policy.
+    - ``FAILED``: claims were evaluated against evidence but did not satisfy
+      the configured policy.
+    - ``INDETERMINATE``: verification could not be completed - the response
+      was empty, no claims were extracted, or no usable evidence was
+      available. Never treated as a pass.
+    - ``NOT_APPLICABLE``: the caller declared (via
+      ``Config.no_claims_policy="not_applicable"``) that a non-empty response
+      with no extracted claims needs no factual verification. Dokis never
+      infers this on its own.
+
+    ``trust_passed`` is ``True`` only for ``VERIFIED`` and ``NOT_APPLICABLE``.
+    """
+
+    VERIFIED = "verified"
+    FAILED = "failed"
+    INDETERMINATE = "indeterminate"
+    NOT_APPLICABLE = "not_applicable"
+
+
+class VerificationReason(str, Enum):
+    """Machine-readable reason attached to a non-``VERIFIED`` outcome.
+
+    - ``EMPTY_RESPONSE``: the response was empty or whitespace-only.
+    - ``NO_CLAIMS_EXTRACTED``: the response was non-empty but the extractor
+      produced no claims. This may mean the response is non-factual *or* that
+      extraction missed factual content; Dokis cannot tell the two apart.
+    - ``NO_EVIDENCE``: no allowed chunk with non-empty content was available
+      to evaluate claims against (no chunks supplied, all chunks blocked by
+      the allowlist, or all chunks blank).
+    - ``INSUFFICIENT_SUPPORT``: claims were evaluated but the supported
+      fraction is below ``min_citation_rate``.
+    - ``STALE_EVIDENCE``: supporting evidence is stale and
+      ``stale_source_action="fail"``.
+    """
+
+    EMPTY_RESPONSE = "empty_response"
+    NO_CLAIMS_EXTRACTED = "no_claims_extracted"
+    NO_EVIDENCE = "no_evidence"
+    INSUFFICIENT_SUPPORT = "insufficient_support"
+    STALE_EVIDENCE = "stale_evidence"
 
 
 class Chunk(BaseModel):
@@ -34,7 +82,10 @@ class Claim(BaseModel):
             Always populated - even when ``supported=False`` - so callers can
             tune thresholds without re-running inference.
         source_chunk: The chunk that best supports this claim, or ``None``
-            when ``supported=False``.
+            when ``supported=False``. When no evidence was available
+            (``VerificationReason.NO_EVIDENCE``), every claim is preserved
+            with ``supported=False``, ``confidence=0.0`` and no source -
+            meaning "not shown to be supported", not "shown to be false".
         source_url: Shortcut for ``source_chunk.source_url``, or ``None``
             when ``supported=False``.
         freshness_status: Temporal trust status for the supporting source.
@@ -108,9 +159,15 @@ class ProvenanceResult(BaseModel):
         claims: Every atomic claim extracted from the response, each annotated
             with its support status and source provenance.
         compliance_rate: Fraction of claims that are grounded in a retrieved
-            chunk (``supported_count / total_claims``). Always ``1.0`` when
-            there are no claims.
-        passed: ``True`` when ``compliance_rate >= min_citation_rate``.
+            chunk (``supported_count / total_claims``). The rate is undefined
+            when there are no claims; it is reported as ``0.0`` in that case
+            so numeric threshold checks fail closed. Use
+            ``verification_status`` to interpret it.
+        passed: ``True`` when claims were evaluated against evidence and
+            ``compliance_rate >= min_citation_rate``, or when the outcome is
+            ``NOT_APPLICABLE``. ``False`` whenever verification could not be
+            completed (``INDETERMINATE``), even if ``min_citation_rate`` is
+            ``0.0``.
         blocked_sources: URLs that were removed by the domain enforcer before
             the chunks reached the LLM. Preserved for backwards compatibility.
         blocked_source_details: Structured blocked-source records including
@@ -126,7 +183,14 @@ class ProvenanceResult(BaseModel):
         freshness_enabled: ``True`` when temporal trust policy is active.
         freshness_passed: ``True`` when freshness policy did not fail.
         trust_passed: ``True`` when both support/compliance and freshness
-            policy passed.
+            policy passed. Equivalent to ``verification_status`` being
+            ``VERIFIED`` or ``NOT_APPLICABLE``.
+        verification_status: Explicit overall outcome - see
+            :class:`VerificationStatus`. Defaults to ``INDETERMINATE`` for
+            results not produced by the audit pipeline.
+        verification_reasons: Machine-readable reasons explaining a
+            non-``VERIFIED`` outcome - see :class:`VerificationReason`.
+            Empty when ``VERIFIED``.
         domain: Optional domain label from the config (e.g. ``"oncology"``).
         min_citation_rate: The threshold used to compute ``passed``. Stored
             here so callers and exceptions can inspect it without needing the
@@ -162,6 +226,8 @@ class ProvenanceResult(BaseModel):
     freshness_enabled: bool = False
     freshness_passed: bool = True
     trust_passed: bool = True
+    verification_status: VerificationStatus = VerificationStatus.INDETERMINATE
+    verification_reasons: list[VerificationReason] = Field(default_factory=list)
     max_source_age_days: int | None = None
     stale_source_action: Literal["warn", "fail"] | None = None
     domain: str | None

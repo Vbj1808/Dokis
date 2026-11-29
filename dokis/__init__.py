@@ -33,6 +33,8 @@ from dokis.models import (
     ClaimVerdict,
     ProvenanceResult,
     SourceFreshness,
+    VerificationReason,
+    VerificationStatus,
 )
 
 # Module-level default configuration set via configure().
@@ -171,6 +173,8 @@ __all__ = [
     "ClaimVerdict",
     "SourceFreshness",
     "ProvenanceResult",
+    "VerificationStatus",
+    "VerificationReason",
     "ProvenanceMiddleware",
     "ComplianceViolation",
     "DomainViolation",

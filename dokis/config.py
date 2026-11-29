@@ -69,6 +69,13 @@ class Config(BaseModel):
         source_date_metadata_key: Optional metadata key to check first when
             deriving source dates from chunk metadata. Dokis still falls back
             to common local keys like ``year`` and ``published_at``.
+        no_claims_policy: Outcome for a non-empty response from which no
+            claims were extracted. ``"indeterminate"`` (default) fails trust
+            because Dokis cannot distinguish non-factual content from an
+            extraction miss. ``"not_applicable"`` lets callers who know their
+            responses may be non-factual (greetings, refusals, clarifying
+            questions) opt into a passing ``NOT_APPLICABLE`` outcome. Empty
+            responses are always indeterminate.
         fail_on_violation: Backwards-compatible alias for enforce mode. Kept
             for existing configs and examples. If both settings are present,
             ``enforcement_mode`` takes precedence.
@@ -93,6 +100,7 @@ class Config(BaseModel):
     max_source_age_days: int | None = None
     stale_source_action: Literal["warn", "fail"] = "warn"
     source_date_metadata_key: str | None = None
+    no_claims_policy: Literal["indeterminate", "not_applicable"] = "indeterminate"
     fail_on_violation: bool = False
     domain: str | None = None
     llm_fn: Callable[[str], str] | None = Field(default=None, exclude=True)

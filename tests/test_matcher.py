@@ -153,12 +153,19 @@ def test_matcher_empty_claims_returns_empty_list(
 
 
 @pytest.mark.semantic
-def test_matcher_empty_chunks_returns_empty_list(
+def test_matcher_empty_chunks_preserves_claims_as_unsupported(
     semantic_matcher: ClaimMatcher,
 ) -> None:
+    # Previously returned []: claims with no evidence were silently dropped,
+    # which let the scorer report full compliance. They must be preserved.
     claims = ["Aspirin inhibits the COX enzymes and reduces fever."]
     results = semantic_matcher.match(claims, [])
-    assert results == []
+    assert len(results) == 1
+    assert results[0].text == claims[0]
+    assert results[0].supported is False
+    assert results[0].confidence == 0.0
+    assert results[0].source_chunk is None
+    assert results[0].source_url is None
 
 
 # ---------------------------------------------------------------------------
@@ -244,12 +251,19 @@ def test_bm25_matcher_empty_claims_returns_empty_list(
     assert results == []
 
 
-def test_bm25_matcher_empty_chunks_returns_empty_list(
+def test_bm25_matcher_empty_chunks_preserves_claims_as_unsupported(
     bm25_matcher: ClaimMatcher,
 ) -> None:
+    # Previously returned []: claims with no evidence were silently dropped,
+    # which let the scorer report full compliance. They must be preserved.
     claims = ["Aspirin inhibits the COX enzymes and reduces fever."]
     results = bm25_matcher.match(claims, [])
-    assert results == []
+    assert len(results) == 1
+    assert results[0].text == claims[0]
+    assert results[0].supported is False
+    assert results[0].confidence == 0.0
+    assert results[0].source_chunk is None
+    assert results[0].source_url is None
 
 
 # ---------------------------------------------------------------------------

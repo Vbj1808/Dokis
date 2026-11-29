@@ -20,11 +20,19 @@ def _make_claim(supported: bool, confidence: float = 0.9) -> Claim:
     )
 
 
-def test_scorer_empty_claims_returns_full_compliance() -> None:
+def test_scorer_empty_claims_fails_closed() -> None:
+    # Previously (1.0, True): an empty claim list - e.g. an extraction failure
+    # or claims dropped for lack of evidence - looked like full compliance.
+    # With nothing evaluated the rate is undefined, so the scorer fails closed.
     scorer = ComplianceScorer(Config())
     rate, passed = scorer.score([])
-    assert rate == 1.0
-    assert passed is True
+    assert rate == 0.0
+    assert passed is False
+
+
+def test_scorer_empty_claims_fails_even_with_zero_min_citation_rate() -> None:
+    scorer = ComplianceScorer(Config(min_citation_rate=0.0))
+    assert scorer.score([]) == (0.0, False)
 
 
 def test_scorer_all_supported_returns_one() -> None:
