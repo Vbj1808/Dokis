@@ -657,3 +657,37 @@ def test_bm25_marks_antonym_contradiction_unsupported() -> None:
     claim = "Metformin raises blood glucose in type 2 diabetes patients."
     result = matcher.match([claim], _provenance_chunks())[0]
     assert result.supported is False
+
+
+def _two_topic_chunks() -> list[Chunk]:
+    return [
+        Chunk(
+            content="Ada Lovelace wrote notes on the Analytical Engine.",
+            source_url="https://a.com",
+        ),
+        Chunk(
+            content="Charles Babbage designed the engine in 1837 in London.",
+            source_url="https://b.com",
+        ),
+    ]
+
+
+def test_bm25_names_and_numbers_may_come_from_another_chunk() -> None:
+    claim = "Notes on the Analytical Engine by Lovelace followed Babbage in 1837."
+    result = ClaimMatcher(Config()).match([claim], _two_topic_chunks())[0]
+    assert result.supported
+
+
+def test_bm25_name_missing_from_every_chunk_is_unsupported() -> None:
+    claim = "Notes on the Analytical Engine were written by Turing."
+    result = ClaimMatcher(Config()).match([claim], _two_topic_chunks())[0]
+    assert not result.supported
+
+
+def test_bm25_negation_in_loosely_related_sentence_is_not_a_contradiction() -> None:
+    chunk = Chunk(
+        content="The bridge opened to traffic in May but did not carry trains.",
+        source_url="https://a.com",
+    )
+    claim = "The bridge opened to buses in May."
+    assert ClaimMatcher(Config()).match([claim], [chunk])[0].supported

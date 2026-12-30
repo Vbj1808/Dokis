@@ -127,7 +127,7 @@ after any edit to `__init__.py`.
 
 Means different things per matcher:
 - `bm25`: IDF-weighted share of stemmed, non-stopword claim terms present in
-  the best BM25-ranked chunk. Recommended `0.3–0.5`. Values above `0.5` emit
+  the best BM25-ranked chunk. Recommended `0.2–0.5`. Values above `0.5` emit
   a WARNING because paraphrased or partly overlapping claims may be rejected.
 - `semantic`: cosine similarity `[0.0, 1.0]`. Recommended `0.65–0.85`.
 

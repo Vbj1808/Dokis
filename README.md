@@ -109,7 +109,7 @@ import dokis
 config = dokis.Config(
     allowed_domains   = ["pubmed.ncbi.nlm.nih.gov", "cochrane.org"],
     min_citation_rate = 0.85,
-    claim_threshold   = 0.3,
+    claim_threshold   = 0.2,
     enforcement_mode  = "guardrail",
     max_source_age_days = 365,
     stale_source_action = "fail",
@@ -167,7 +167,7 @@ mw = ProvenanceMiddleware(Config(
     allowed_domains   = ["pubmed.ncbi.nlm.nih.gov", "cochrane.org"],
     min_citation_rate = 0.85,
     matcher           = "bm25",
-    claim_threshold   = 0.3,
+    claim_threshold   = 0.2,
     enforcement_mode  = "guardrail",
     max_source_age_days = 365,
     stale_source_action = "fail",
@@ -202,7 +202,7 @@ pip install dokis[llamaindex]      # adds LlamaIndex ProvenanceQueryEngine
 dokis.Config(
     allowed_domains   = [],
     min_citation_rate = 0.80,
-    claim_threshold   = 0.35,
+    claim_threshold   = 0.20,
     extractor         = "claimify",     # "claimify" | "regex" | "nltk" | "llm"
     matcher           = "bm25",         # "bm25" | "semantic"
     model             = "all-MiniLM-L6-v2",
@@ -271,8 +271,13 @@ and compares extractor selection against the dataset's
 package contract and adds no mandatory dependency.
 
 **`claim_threshold` by matcher:**
-- `matcher="bm25"`: IDF-weighted share of stemmed, non-stopword claim terms found in the best BM25-ranked chunk. Recommended: `0.3–0.5`. Higher values can reject paraphrased or partly overlapping claims.
+- `matcher="bm25"`: IDF-weighted share of stemmed, non-stopword claim terms found in the best BM25-ranked chunk. Recommended: `0.2–0.5`. Higher values can reject paraphrased or partly overlapping claims.
 - `matcher="semantic"`: cosine similarity. Recommended: `0.65–0.85`.
+
+**BM25 matching checks word overlap, not truth.** It can miss false claims and
+can fail correct paraphrased answers. Start with `enforcement_mode="audit"`,
+measure results on your own data, and only consider `"enforce"` after those
+measurements support it.
 
 **Freshness policy:**
 - Set `max_source_age_days` to enable temporal trust checks.

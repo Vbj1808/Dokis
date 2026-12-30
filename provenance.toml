@@ -9,7 +9,7 @@ allowed_domains = [
 ]
 
 min_citation_rate = 0.85
-claim_threshold   = 0.30
+claim_threshold   = 0.20
 # claimify is the default extractor; set "regex" here to preserve the legacy splitter.
 extractor         = "claimify"
 matcher           = "bm25"

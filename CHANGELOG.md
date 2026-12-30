@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+> **Upgrade note:** BM25 confidence values and pass/fail results can differ
+> from 0.4.0. Recheck your `claim_threshold` and `min_citation_rate` before
+> upgrading production enforcement settings.
+
 ### Added
 
 - **Skipped-sentence audit trail** - `ProvenanceResult.skipped_sentences`
@@ -35,8 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scores are still unsupported with confidence `0.0`, and the environment
   variable remains available as an optional stricter override.
 - **Shallow BM25 contradictions** - a BM25 claim is unsupported when a number
-  or capitalised name in the claim is missing from the matched chunk, or when
-  only one of the claim and its closest chunk sentence is negated.
+  or capitalised name in the claim is missing from every supplied chunk, or
+  when only one of the claim and its sufficiently overlapping closest chunk
+  sentence is negated.
 - **Claimify extraction dropping unknown verbs** - sentences are no longer
   discarded merely because their verb is absent from the splitter's verb list.
   Claims such as "Aspirin kills patients." and "Bleach cures cancer." now
@@ -56,13 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   claims with the colon normalised to a full stop, so text such as
   "Bleach cures cancer in these cases:" cannot escape provenance checking.
 
-### Changed (behavior)
+### Changed
 
 - **BM25 confidence values change.** They are now claim-term coverage values
   in `[0.0, 1.0]`; the best chunk is no longer automatically `1.0`.
   Consequently `claim_threshold` is meaningful for BM25, and paraphrased or
   partly overlapping claims that previously passed may now fail at high
-  thresholds. The recommended BM25 range remains `0.3–0.5`.
+  thresholds. The recommended BM25 range is `0.2–0.5`.
 - **Claimify keeps more uncertain declarative text.** Clear non-claims are
   still skipped, but ambiguous or unfamiliar factual-looking sentences are
   retained for auditing. Responses consisting only of filler still produce
@@ -71,6 +78,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   public `microsoft/claimify-dataset` selection labels, `claimify` now reports
   0.650 precision, 0.989 recall, and 0.785 F1 (previously 0.742 precision,
   0.881 recall, and 0.805 F1). `regex` and `nltk` remain at 0.776 F1.
+- **BM25 contradiction check** - names and numbers in a claim are now looked up
+  across all supplied chunks instead of only the top-ranked one, and a negation
+  difference counts only when the closest sentence covers most of the claim.
+- **Default `claim_threshold`** - lowered from `0.35` to `0.20`, chosen on the
+  RAGTruth train split (QA and summarization) to reduce false alarms.
 
 ## [0.4.0] - 2026-11-29
 
@@ -423,6 +435,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   internals with `unittest.mock` have been migrated to `pytest`'s `monkeypatch`
   fixture for consistency with the rest of the test suite.
 
+[0.5.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.2.0

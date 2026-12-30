@@ -63,6 +63,9 @@ _NEGATION_WORDS = {
     "not",
     "without",
 }
+# Share of the claim the closest sentence must cover before a negation
+# difference counts as a contradiction.
+_NEGATION_MIN_COVERAGE = 0.8
 _NEGATION_CONTRACTIONS = {
     "ain't",
     "aren't",
@@ -394,20 +397,24 @@ def _is_negated(text: str) -> bool:
 def _has_lexical_contradiction(
     claim_text: str,
     chunk_text: str,
+    corpus_numbers: set[str],
+    corpus_words: set[str],
     document_frequencies: Counter[str],
     corpus_size: int,
 ) -> bool:
     """Detect shallow number/name mismatches and negation disagreement.
 
-    This is a conservative lexical contradiction guard, not an entailment
-    model. It does not attempt synonym or antonym detection.
-    """
-    chunk_numbers = _numbers(chunk_text)
-    if any(number not in chunk_numbers for number in _numbers(claim_text)):
-        return True
+    Numbers and names are looked up across every supplied chunk, because one
+    claim often combines facts from several chunks. Negation is compared only
+    when the closest chunk sentence covers nearly all of the claim; on looser
+    matches a polarity difference usually comes from an unrelated clause.
 
-    chunk_words = _chunk_words(chunk_text)
-    if any(name not in chunk_words for name in _capitalised_names(claim_text)):
+    This is a conservative lexical guard, not an entailment model. It does not
+    attempt synonym or antonym detection.
+    """
+    if _numbers(claim_text) - corpus_numbers:
+        return True
+    if _capitalised_names(claim_text) - corpus_words:
         return True
 
     closest_sentence = _closest_chunk_sentence(
@@ -416,7 +423,12 @@ def _has_lexical_contradiction(
         document_frequencies,
         corpus_size,
     )
-    return _is_negated(claim_text) != _is_negated(closest_sentence)
+    if _is_negated(claim_text) == _is_negated(closest_sentence):
+        return False
+    sentence_coverage = _coverage_confidence(
+        claim_text, closest_sentence, document_frequencies, corpus_size
+    )
+    return sentence_coverage >= _NEGATION_MIN_COVERAGE
 
 
 class ClaimMatcher:
@@ -470,7 +482,7 @@ class ClaimMatcher:
                     "confidence is IDF-weighted claim-term coverage, not "
                     "geometric similarity. Values above 0.5 may reject "
                     "paraphrased or partly overlapping claims. Consider "
-                    "0.3–0.5 for BM25 or switch to matcher='semantic' for "
+                    "0.2–0.5 for BM25 or switch to matcher='semantic' for "
                     "geometric thresholds.",
                     config.claim_threshold,
                 )
@@ -573,6 +585,8 @@ class ClaimMatcher:
         """
         chunk_texts = [c.content for c in chunks]
         retriever = self._get_bm25_index(chunk_texts)
+        corpus_numbers = set().union(*(_numbers(text) for text in chunk_texts))
+        corpus_words = set().union(*(_chunk_words(text) for text in chunk_texts))
         chunk_term_sets = [_content_terms(text) for text in chunk_texts]
         document_frequencies: Counter[str] = Counter()
         for terms in chunk_term_sets:
@@ -628,6 +642,8 @@ class ClaimMatcher:
             contradicted = _has_lexical_contradiction(
                 claim_text,
                 candidate_chunk.content,
+                corpus_numbers,
+                corpus_words,
                 document_frequencies,
                 len(chunks),
             )

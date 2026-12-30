@@ -39,11 +39,11 @@ class Config(BaseModel):
               aligned. Tune in 0.65–0.85 range.
             - ``matcher="bm25"``: IDF-weighted share of unique stemmed,
               non-stopword claim terms present in the best BM25-ranked chunk.
-              Tune in the 0.3–0.5 range. Values above 0.5 trigger a WARNING
+              Tune in the 0.2–0.5 range. Values above 0.5 trigger a WARNING
               at construction time because paraphrased or partly overlapping
               claims may be rejected.
 
-            Must be in ``[0.0, 1.0]``. Defaults to ``0.35``.
+            Must be in ``[0.0, 1.0]``. Defaults to ``0.20``.
         extractor: Sentence extraction strategy. ``"claimify"`` is the default
             deterministic keep-by-default factual-claim extractor and
             conservative decomposer.
@@ -95,7 +95,7 @@ class Config(BaseModel):
 
     allowed_domains: list[str] = Field(default_factory=list)
     min_citation_rate: float = 0.80
-    claim_threshold: float = 0.35
+    claim_threshold: float = 0.20
     extractor: Literal["regex", "nltk", "llm", "claimify"] = "claimify"
     matcher: Literal["bm25", "semantic"] = "bm25"
     model: str = "all-MiniLM-L6-v2"

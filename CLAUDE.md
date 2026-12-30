@@ -253,7 +253,7 @@ Defined as a Pydantic v2 `BaseModel`.
 class Config(BaseModel):
     allowed_domains: list[str] = Field(default_factory=list)
     min_citation_rate: float = 0.80
-    claim_threshold: float = 0.35
+    claim_threshold: float = 0.20
     extractor: Literal["regex", "nltk", "llm", "claimify"] = "claimify"
     matcher: Literal["bm25", "semantic"] = "bm25"
     model: str = "all-MiniLM-L6-v2"
@@ -274,7 +274,7 @@ class Config(BaseModel):
 
 **`claim_threshold` guidance by matcher:**
 - `matcher="bm25"` - IDF-weighted share of unique stemmed, non-stopword claim
-  terms found in the best BM25-ranked chunk. Recommended range: `0.3–0.5`.
+  terms found in the best BM25-ranked chunk. Recommended range: `0.2–0.5`.
   Values above `0.5` emit a `WARNING` because paraphrased or partly
   overlapping claims may be rejected.
 - `matcher="semantic"` - cosine similarity in `[0.0, 1.0]`. Geometrically
@@ -287,7 +287,7 @@ allowed_domains = [
   "cochrane.org",
 ]
 min_citation_rate = 0.85
-claim_threshold   = 0.30
+claim_threshold   = 0.20
 extractor         = "claimify"
 matcher           = "bm25"
 fail_on_violation = false
@@ -397,9 +397,11 @@ def match(self, claims: list[str], chunks: list[Chunk]) -> list[Claim]
   `DOKIS_MIN_BM25_RAW_SCORE` env var), confidence is the IDF-weighted share of
   unique stemmed, non-stopword claim terms present in that chunk. Non-positive
   scores, or scores below a configured positive floor: `confidence=0.0`,
-  `supported=False`. Missing claim numbers or capitalised names, and negation
-  disagreement with the closest chunk sentence, make the claim unsupported.
-  The BM25 index is cached per ordered chunk-content tuple so positions map
+  `supported=False`. Claim numbers or capitalised names missing from every
+  supplied chunk make the claim unsupported. Negation disagreement with the
+  closest chunk sentence makes it unsupported only when that sentence covers
+  at least 0.8 of the claim. The BM25 index is cached per ordered
+  chunk-content tuple so positions map
   back correctly.
 - `"semantic"` - SentenceTransformer dense cosine similarity. Loads
   `config.model` once at `__init__`. Batch-encodes claims and chunks.
@@ -604,7 +606,7 @@ identical - callers must not need to change.
 3. Check `result.blocked_sources` - the enforcer may have removed the chunk
    containing the supporting evidence.
 4. Check `result.provenance_map` - see which claims matched and to which URLs.
-5. If using `matcher="bm25"`, verify `claim_threshold` is in the `0.3–0.5`
+5. If using `matcher="bm25"`, verify `claim_threshold` is in the `0.2–0.5`
    range. BM25 confidence is claim-term coverage, so a threshold above `0.5`
    can reject paraphrased or partly overlapping claims.
 6. Check `result.skipped_sentences` when expected response text never reached
