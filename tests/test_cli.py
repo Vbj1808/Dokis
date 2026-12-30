@@ -39,6 +39,7 @@ def test_render_audit_report_surfaces_double_x_sections(
     assert "Enforcement verdict: guardrail_failed" in report
     assert "Support passed: no" in report
     assert "Trust passed: no" in report
+    assert "Skipped sentences: 0" in report
     assert "Policy Issues" in report
     assert "[ISSUE] blocked_sources" in report
     assert "[ISSUE] unsupported_claims" in report

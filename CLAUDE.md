@@ -188,6 +188,7 @@ dokis.audit(query, chunks, response, config=None)      # returns ProvenanceResul
 dokis.Config
 dokis.Chunk
 dokis.Claim
+dokis.SkippedSentence
 dokis.ProvenanceResult
 dokis.ProvenanceMiddleware
 dokis.ComplianceViolation
@@ -252,8 +253,8 @@ Defined as a Pydantic v2 `BaseModel`.
 class Config(BaseModel):
     allowed_domains: list[str] = Field(default_factory=list)
     min_citation_rate: float = 0.80
-    claim_threshold: float = 0.72
-    extractor: Literal["regex", "nltk", "llm"] = "regex"
+    claim_threshold: float = 0.35
+    extractor: Literal["regex", "nltk", "llm", "claimify"] = "claimify"
     matcher: Literal["bm25", "semantic"] = "bm25"
     model: str = "all-MiniLM-L6-v2"
     fail_on_violation: bool = False
@@ -272,12 +273,12 @@ class Config(BaseModel):
   serialisable.
 
 **`claim_threshold` guidance by matcher:**
-- `matcher="bm25"` - normalised per-query BM25 score. Relative, not absolute.
-  Best chunk always scores 1.0. Recommended range: `0.3–0.5`. Values above
-  `0.5` emit a `WARNING` at construction time.
+- `matcher="bm25"` - IDF-weighted share of unique stemmed, non-stopword claim
+  terms found in the best BM25-ranked chunk. Recommended range: `0.3–0.5`.
+  Values above `0.5` emit a `WARNING` because paraphrased or partly
+  overlapping claims may be rejected.
 - `matcher="semantic"` - cosine similarity in `[0.0, 1.0]`. Geometrically
-  meaningful. Recommended range: `0.65–0.85`. Default `0.72` is a good
-  starting point.
+  meaningful. Recommended range: `0.65–0.85`.
 
 **TOML format (`provenance.toml`):**
 ```toml
@@ -287,7 +288,7 @@ allowed_domains = [
 ]
 min_citation_rate = 0.85
 claim_threshold   = 0.30
-extractor         = "regex"
+extractor         = "claimify"
 matcher           = "bm25"
 fail_on_violation = false
 domain            = "oncology"
@@ -315,11 +316,19 @@ class Claim(BaseModel):
     source_url: str | None
 ```
 
+### `SkippedSentence`
+```python
+class SkippedSentence(BaseModel):
+    sentence: str
+    reason: str  # machine-readable extraction skip reason
+```
+
 ### `ProvenanceResult`
 ```python
 class ProvenanceResult(BaseModel):
     response: str
     claims: list[Claim]
+    skipped_sentences: list[SkippedSentence] = []
     compliance_rate: float
     passed: bool
     blocked_sources: list[str]
@@ -360,7 +369,17 @@ def extract(self, response: str | None) -> list[str]
 ```
 
 - `None` or empty string → returns `[]` immediately.
-- `"regex"` (default) - fast punctuation-boundary splitter. Zero deps, zero
+- `"claimify"` (default) - deterministic, English-oriented, keep-by-default
+  extraction. Declarative sentences are retained unless they are clear
+  non-claims: questions, greetings/meta text, heading labels or incomplete
+  list lead-ins, bare URLs/citations, fragments, pure opinion, or directives
+  with no factual content. A complete clause before a colon is audited with
+  the colon normalised to a full stop. Unrecognised verbs never cause a drop.
+  Conservative compound splitting uses the verb list only as a splitting
+  hint; failed splits return the original sentence. Skipped sentences and
+  reasons are exposed through
+  `extract_detailed_with_skipped()` and `ProvenanceResult.skipped_sentences`.
+- `"regex"` - legacy fast punctuation-boundary splitter. Zero deps, zero
   network. Filters sentences under 8 words.
 - `"nltk"` - `nltk.sent_tokenize` for higher accuracy. Downloads `punkt_tab`
   once on first construction. Requires `pip install dokis[nltk]`.
@@ -372,11 +391,16 @@ def extract(self, response: str | None) -> list[str]
 def match(self, claims: list[str], chunks: list[Chunk]) -> list[Claim]
 ```
 
-- `"bm25"` (default) - lexical BM25 scoring via `bm25s`. Zero cold start.
-  Scores normalised to `[0.0, 1.0]` only when raw max score clears
-  `_MIN_BM25_RAW_SCORE` (default `0.5`, overridable via
-  `DOKIS_MIN_BM25_RAW_SCORE` env var). Below the floor: `confidence=0.0`,
-  `supported=False`. BM25 index is cached per unique chunk-content set.
+- `"bm25"` (default) - lexical BM25 ranking via `bm25s`. Zero cold start.
+  BM25 only ranks chunks. When the best raw score is positive and clears
+  `_MIN_BM25_RAW_SCORE` (default `0.0`, overridable via
+  `DOKIS_MIN_BM25_RAW_SCORE` env var), confidence is the IDF-weighted share of
+  unique stemmed, non-stopword claim terms present in that chunk. Non-positive
+  scores, or scores below a configured positive floor: `confidence=0.0`,
+  `supported=False`. Missing claim numbers or capitalised names, and negation
+  disagreement with the closest chunk sentence, make the claim unsupported.
+  The BM25 index is cached per ordered chunk-content tuple so positions map
+  back correctly.
 - `"semantic"` - SentenceTransformer dense cosine similarity. Loads
   `config.model` once at `__init__`. Batch-encodes claims and chunks.
   Computes `(n_claims × n_chunks)` similarity matrix via pure numpy.
@@ -581,8 +605,10 @@ identical - callers must not need to change.
    containing the supporting evidence.
 4. Check `result.provenance_map` - see which claims matched and to which URLs.
 5. If using `matcher="bm25"`, verify `claim_threshold` is in the `0.3–0.5`
-   range. BM25 scores are relative per-query - a threshold above `0.5` is
-   almost always too strict.
+   range. BM25 confidence is claim-term coverage, so a threshold above `0.5`
+   can reject paraphrased or partly overlapping claims.
+6. Check `result.skipped_sentences` when expected response text never reached
+   the matcher.
 
 ---
 

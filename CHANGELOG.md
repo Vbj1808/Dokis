@@ -5,6 +5,73 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Skipped-sentence audit trail** - `ProvenanceResult.skipped_sentences`
+  records response sentences excluded before matching. Each entry contains the
+  sentence and a machine-readable reason, is included in JSON serialization,
+  and is counted in the CLI trust report. `SkippedSentence` is exported from
+  `dokis`.
+- **BM25 contradiction regression coverage** - tests now cover ordered cache
+  reuse, duplicate chunks, threshold-sensitive partial coverage, missing
+  numbers/names, negation disagreement, and the known antonym limitation.
+
+### Fixed
+
+- **BM25 index cache correctness** - indexes are keyed by the ordered chunk
+  text tuple rather than a `frozenset`, so reordered chunks cannot receive the
+  wrong `source_url` and duplicate chunks do not corrupt positional mapping.
+- **Dead BM25 threshold** - BM25 is now used only to rank chunks. Confidence
+  is the IDF-weighted share of unique stemmed, non-stopword claim terms found
+  in the top-ranked chunk instead of a per-query normalised score whose best
+  value was always `1.0`. The optional `_MIN_BM25_RAW_SCORE` override
+  mechanism remains.
+- **Corpus-dependent BM25 raw floor** - the default
+  `DOKIS_MIN_BM25_RAW_SCORE` is now `0.0` because raw BM25 magnitudes depend
+  on corpus size and term rarity. Exact matches in one-chunk or topically
+  uniform corpora therefore reach coverage evaluation. Non-positive raw
+  scores are still unsupported with confidence `0.0`, and the environment
+  variable remains available as an optional stricter override.
+- **Shallow BM25 contradictions** - a BM25 claim is unsupported when a number
+  or capitalised name in the claim is missing from the matched chunk, or when
+  only one of the claim and its closest chunk sentence is negated.
+- **Claimify extraction dropping unknown verbs** - sentences are no longer
+  discarded merely because their verb is absent from the splitter's verb list.
+  Claims such as "Aspirin kills patients." and "Bleach cures cancer." now
+  reach provenance matching instead of escaping the audit.
+- **Benchmark-specific extraction rules** - removed hardcoded benchmark-string
+  checks and broad benchmark-tuned summary/advice filters. Failed compound
+  splits continue to fall back to the original sentence.
+- **Overbroad non-claim filters** - greetings now require a word boundary (so
+  "His ..." is not "hi"), factual introductory-infinitive sentences are not
+  treated as fragments, subjective adjectives inside factual action sentences
+  do not make them pure opinion, detailed directives with factual content are
+  kept, and factual existential statements are kept.
+- **Colon-ending claims escaping audit** - not every line ending in `:` is a
+  heading anymore. Clear labels, meta lead-ins, and grammatically incomplete
+  list lead-ins are still skipped, and recognised lead-ins continue to combine
+  with their bullets. Complete clauses before a colon are now audited as
+  claims with the colon normalised to a full stop, so text such as
+  "Bleach cures cancer in these cases:" cannot escape provenance checking.
+
+### Changed (behavior)
+
+- **BM25 confidence values change.** They are now claim-term coverage values
+  in `[0.0, 1.0]`; the best chunk is no longer automatically `1.0`.
+  Consequently `claim_threshold` is meaningful for BM25, and paraphrased or
+  partly overlapping claims that previously passed may now fail at high
+  thresholds. The recommended BM25 range remains `0.3–0.5`.
+- **Claimify keeps more uncertain declarative text.** Clear non-claims are
+  still skipped, but ambiguous or unfamiliar factual-looking sentences are
+  retained for auditing. Responses consisting only of filler still produce
+  zero claims, so `no_claims_policy` behavior is unchanged.
+- **Refreshed claimify selection benchmark results** - on 6,490 rows of the
+  public `microsoft/claimify-dataset` selection labels, `claimify` now reports
+  0.650 precision, 0.989 recall, and 0.785 F1 (previously 0.742 precision,
+  0.881 recall, and 0.805 F1). `regex` and `nltk` remain at 0.776 F1.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added

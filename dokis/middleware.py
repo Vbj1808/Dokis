@@ -111,8 +111,8 @@ class ProvenanceMiddleware:
 
         Returns:
             A :class:`~dokis.models.ProvenanceResult` with per-claim
-            grounding information, blocked-source reporting, policy issues,
-            and enforcement metadata.
+            grounding information, skipped-sentence audit details,
+            blocked-source reporting, policy issues, and enforcement metadata.
 
         Raises:
             :class:`~dokis.exceptions.ComplianceViolation`: When
@@ -127,8 +127,11 @@ class ProvenanceMiddleware:
         # 1. Enforce domain allowlist.
         clean_chunks, blocked_source_details = self.enforcer.inspect(chunks)
 
-        # 2. Extract atomic claims from the response.
-        claim_texts = self.extractor.extract(response)
+        # 2. Extract atomic claims from the response, retaining the audit
+        # trail for sentences deliberately excluded before matching.
+        extraction = self.extractor.extract_detailed_with_skipped(response)
+        extracted_claims, skipped_sentences = extraction
+        claim_texts = [claim.text for claim in extracted_claims]
 
         # 3. Match claims to supporting chunks. Blank chunks are not evidence;
         # with no usable evidence the matcher preserves every claim as
@@ -170,6 +173,7 @@ class ProvenanceMiddleware:
         result = ProvenanceResult(
             response=response,
             claims=claims,
+            skipped_sentences=skipped_sentences,
             compliance_rate=compliance_rate,
             passed=passed,
             blocked_sources=[entry.url for entry in blocked_source_details],

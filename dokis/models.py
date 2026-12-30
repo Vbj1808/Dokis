@@ -78,9 +78,10 @@ class Claim(BaseModel):
         text: The sentence-level claim text.
         supported: Whether this claim is grounded in a retrieved chunk above
             the configured similarity threshold.
-        confidence: Cosine similarity score against the best-matching chunk.
-            Always populated - even when ``supported=False`` - so callers can
-            tune thresholds without re-running inference.
+        confidence: Matcher-specific score against the best-matching chunk
+            (BM25 claim-term coverage or semantic cosine similarity). Always
+            populated - even when ``supported=False`` - so callers can tune
+            thresholds without re-running inference.
         source_chunk: The chunk that best supports this claim, or ``None``
             when ``supported=False``. When no evidence was available
             (``VerificationReason.NO_EVIDENCE``), every claim is preserved
@@ -151,6 +152,24 @@ class SourceFreshness(BaseModel):
     note: str | None = None
 
 
+class SkippedSentence(BaseModel):
+    """A response sentence excluded before claim matching.
+
+    Args:
+        sentence: The sentence text that was not treated as a claim.
+        reason: Machine-readable extraction skip reason (for example
+            ``question``, ``greeting``, ``meta_text``, or ``pure_opinion``).
+    """
+
+    sentence: str
+    reason: str
+
+    @property
+    def text(self) -> str:
+        """Backwards-compatible convenience alias for ``sentence``."""
+        return self.sentence
+
+
 class ProvenanceResult(BaseModel):
     """The outcome of a full provenance audit.
 
@@ -158,6 +177,8 @@ class ProvenanceResult(BaseModel):
         response: The original LLM response text that was audited.
         claims: Every atomic claim extracted from the response, each annotated
             with its support status and source provenance.
+        skipped_sentences: Response sentences that were deliberately excluded
+            before claim matching, each with a machine-readable reason.
         compliance_rate: Fraction of claims that are grounded in a retrieved
             chunk (``supported_count / total_claims``). The rate is undefined
             when there are no claims; it is reported as ``0.0`` in that case
@@ -203,6 +224,7 @@ class ProvenanceResult(BaseModel):
 
     response: str
     claims: list[Claim]
+    skipped_sentences: list[SkippedSentence] = Field(default_factory=list)
     compliance_rate: float
     passed: bool
     blocked_sources: list[str]

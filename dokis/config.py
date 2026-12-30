@@ -37,20 +37,23 @@ class Config(BaseModel):
             - ``matcher="semantic"``: cosine similarity in ``[0.0, 1.0]``.
               Geometrically grounded - 0.72 means the vectors are well
               aligned. Tune in 0.65–0.85 range.
-            - ``matcher="bm25"``: normalised BM25 score in ``[0.0, 1.0]``
-              where 1.0 = best-matching chunk for this query. Relative,
-              not absolute. Tune in 0.3–0.5 range. Values above 0.5
-              trigger a WARNING at construction time.
+            - ``matcher="bm25"``: IDF-weighted share of unique stemmed,
+              non-stopword claim terms present in the best BM25-ranked chunk.
+              Tune in the 0.3–0.5 range. Values above 0.5 trigger a WARNING
+              at construction time because paraphrased or partly overlapping
+              claims may be rejected.
 
-            Must be in ``[0.0, 1.0]``. Defaults to ``0.72``.
+            Must be in ``[0.0, 1.0]``. Defaults to ``0.35``.
         extractor: Sentence extraction strategy. ``"claimify"`` is the default
-            deterministic factual-claim selector and conservative decomposer.
+            deterministic keep-by-default factual-claim extractor and
+            conservative decomposer.
             ``"regex"`` uses the legacy fast punctuation-boundary splitter.
             ``"nltk"`` uses NLTK for higher accuracy (requires
             ``pip install dokis[nltk]``). ``"llm"`` delegates to a
             user-supplied callable - never hardcodes any LLM client.
         matcher: Claim matching strategy. ``"bm25"`` uses BM25 lexical
-            scoring via bm25s (default, zero cold start, zero model download).
+            ranking via bm25s plus claim-term coverage confidence (default,
+            zero cold start, zero model download).
             ``"semantic"`` uses SentenceTransformer dense cosine similarity
             (requires ``pip install dokis[semantic]``).
         model: SentenceTransformer model name used when ``matcher="semantic"``.

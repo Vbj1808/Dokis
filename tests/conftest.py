@@ -31,7 +31,7 @@ def strict_config() -> Config:
     return Config(
         allowed_domains=["pubmed.ncbi.nlm.nih.gov", "cochrane.org"],
         min_citation_rate=0.85,
-        claim_threshold=0.72,
+        claim_threshold=0.3,
     )
 
 

@@ -6,6 +6,8 @@ import pytest
 
 from dokis.config import Config
 from dokis.core.extractor import ClaimExtractor
+from dokis.middleware import ProvenanceMiddleware
+from dokis.models import Chunk
 
 
 @pytest.fixture
@@ -295,7 +297,6 @@ def test_claimify_drops_pure_opinion(
     [
         "This is amazing.",
         "BM25 works.",
-        "It works well.",
         "This is useful.",
         "You should be careful.",
         "Here is the answer.",
@@ -313,16 +314,29 @@ def test_claimify_drops_required_low_quality_sentences(
     [
         "Some examples include:",
         "According to the search results, some of the methods are:",
-        "Flow can be achieved by finding activities that match the following criteria:",
         "Some of the factors that contributed to this evolution are:",
         "According to sources, some of the most significant ones are:",
+        "The key findings are:",
     ],
 )
-def test_claimify_drops_broad_setup_and_list_headers(
+def test_claimify_drops_incomplete_list_lead_ins(
     claimify_extractor: ClaimExtractor,
     sentence: str,
 ) -> None:
     assert claimify_extractor.extract(sentence) == []
+
+
+def test_claimify_audits_complete_clause_that_introduces_criteria(
+    claimify_extractor: ClaimExtractor,
+) -> None:
+    sentence = (
+        "Flow can be achieved by finding activities that match "
+        "the following criteria:"
+    )
+    assert claimify_extractor.extract(sentence) == [
+        "Flow can be achieved by finding activities that match "
+        "the following criteria."
+    ]
 
 
 @pytest.mark.parametrize(
@@ -343,11 +357,11 @@ def test_claimify_drops_assistant_filler(
     assert claimify_extractor.extract(sentence) == []
 
 
-def test_claimify_drops_there_are_many_setup_sentence(
+def test_claimify_keeps_existential_factual_sentence(
     claimify_extractor: ClaimExtractor,
 ) -> None:
     sentence = "There are many strategies that can help reduce food waste."
-    assert claimify_extractor.extract(sentence) == []
+    assert claimify_extractor.extract(sentence) == [sentence]
 
 
 def test_claimify_still_drops_generic_opinion_and_weak_predicate(
@@ -397,10 +411,20 @@ def test_claimify_flags_ambiguous_factual_pronoun_claim(
     assert detailed[0].flags == ("ambiguous_reference",)
 
 
-def test_claimify_drops_vague_pronoun_claim(
+def test_claimify_keeps_vague_pronoun_claim_with_ambiguity_flag(
     claimify_extractor: ClaimExtractor,
 ) -> None:
-    assert claimify_extractor.extract("It improved performance.") == []
+    detailed = claimify_extractor.extract_detailed("It improved performance.")
+    assert [claim.text for claim in detailed] == ["It improved performance."]
+    assert detailed[0].flags == ("ambiguous_reference",)
+
+
+def test_claimify_keeps_short_declarative_claim_even_when_vague(
+    claimify_extractor: ClaimExtractor,
+) -> None:
+    detailed = claimify_extractor.extract_detailed("It works well.")
+    assert [claim.text for claim in detailed] == ["It works well."]
+    assert detailed[0].flags == ("ambiguous_reference",)
 
 
 def test_claimify_drops_meta_filler_text(
@@ -514,6 +538,57 @@ def test_claimify_propagates_provides_lead_in_to_numbered_list(
     ]
 
 
+def test_claimify_propagates_base_form_include_lead_in_to_bullets(
+    claimify_extractor: ClaimExtractor,
+) -> None:
+    response = "Symptoms include:\n- fever\n- nausea"
+    assert claimify_extractor.extract(response) == [
+        "Symptoms include fever.",
+        "Symptoms include nausea.",
+    ]
+
+
+@pytest.mark.parametrize(
+    "sentence,expected_reason",
+    [
+        ("Side effects:", "heading_or_list_lead_in"),
+        ("Key findings:", "heading_or_list_lead_in"),
+        ("Here are the main points:", "meta_text"),
+        ("Aspirin provides:", "heading_or_list_lead_in"),
+        ("Symptoms include:", "heading_or_list_lead_in"),
+    ],
+)
+def test_claimify_skips_clear_colon_headings_and_incomplete_lead_ins(
+    claimify_extractor: ClaimExtractor,
+    sentence: str,
+    expected_reason: str,
+) -> None:
+    claims, skipped = claimify_extractor.extract_detailed_with_skipped(sentence)
+    assert claims == []
+    assert [(entry.sentence, entry.reason) for entry in skipped] == [
+        (sentence, expected_reason)
+    ]
+
+
+def test_claimify_audits_complete_colon_claim_with_full_stop(
+    claimify_extractor: ClaimExtractor,
+) -> None:
+    sentence = "Vaccines contain mercury for two reasons:"
+    assert claimify_extractor.extract(sentence) == [
+        "Vaccines contain mercury for two reasons."
+    ]
+
+
+def test_claimify_does_not_treat_complete_lead_verb_clause_as_lead_in(
+    claimify_extractor: ClaimExtractor,
+) -> None:
+    response = "Aspirin provides relief in these cases:\n- Aspirin reduces fever."
+    assert claimify_extractor.extract(response) == [
+        "Aspirin provides relief in these cases.",
+        "Aspirin reduces fever.",
+    ]
+
+
 def test_claimify_deduplicates_after_quality_gate(
     claimify_extractor: ClaimExtractor,
 ) -> None:
@@ -602,3 +677,129 @@ def test_extract_detailed_llm_preserves_missing_llm_fn_error() -> None:
     extractor = ClaimExtractor(Config(extractor="llm"))
     with pytest.raises(ValueError, match="llm_fn is None"):
         extractor.extract_detailed("Some response text that is long enough.")
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Aspirin kills patients.",
+        "Aspirin cures cancer in humans.",
+        "Vaccines contain mercury and lead.",
+        "The company owns three banks in Texas.",
+    ],
+)
+def test_claimify_never_drops_sentence_because_verb_is_unrecognised(
+    claimify_extractor: ClaimExtractor,
+    sentence: str,
+) -> None:
+    assert claimify_extractor.extract(sentence) == [sentence]
+
+
+def test_claimify_failed_compound_split_preserves_original_sentence(
+    claimify_extractor: ClaimExtractor,
+) -> None:
+    sentence = "Vaccines contain mercury and lead."
+    assert claimify_extractor.extract(sentence) == [sentence]
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        (
+            "His first design, in 1963, used rolling wheels inspired by "
+            "mechanical planimeters."
+        ),
+        (
+            "To enter the Pulitzer Prize, one has to fill out an application "
+            "and send copies of the book."
+        ),
+        (
+            "The Pulitzer Prize Board appoints juries to select the best "
+            "works among the entries."
+        ),
+        (
+            "There are many organizations that can help people find places "
+            "to donate food."
+        ),
+        (
+            "One of the most fascinating concepts in mathematics is chaos "
+            "theory, which studies sensitive dependence on initial conditions."
+        ),
+        (
+            "This is amazing because it means that birds can sense magnetic "
+            "fields that humans cannot."
+        ),
+        (
+            "You can invest in individual bonds or bond funds with different "
+            "maturities and yields."
+        ),
+    ],
+)
+def test_claimify_keeps_complete_sentences_that_only_look_like_templates(
+    claimify_extractor: ClaimExtractor,
+    sentence: str,
+) -> None:
+    assert claimify_extractor.extract(sentence) == [sentence]
+
+
+def test_bleach_cancer_claim_is_extracted_and_reported_unsupported() -> None:
+    chunks = [
+        Chunk(
+            content=(
+                "Aspirin reduces fever and inhibits COX enzymes in adult patients."
+            ),
+            source_url="https://example.com/aspirin",
+        ),
+        Chunk(
+            content="Paris is the capital of France and hosts the Louvre museum.",
+            source_url="https://example.com/paris",
+        ),
+    ]
+    response = (
+        "Aspirin reduces fever and inhibits COX enzymes. Bleach cures cancer."
+    )
+    middleware = ProvenanceMiddleware(
+        Config(matcher="bm25", claim_threshold=0.3, min_citation_rate=1.0)
+    )
+    result = middleware.audit("What does aspirin do?", chunks, response)
+
+    bleach_claims = [
+        claim for claim in result.claims if claim.text == "Bleach cures cancer."
+    ]
+    assert len(bleach_claims) == 1
+    assert bleach_claims[0].supported is False
+    assert result.compliance_rate < 1.0
+
+
+def test_questions_and_greetings_are_reported_in_skipped_sentences() -> None:
+    chunk = Chunk(
+        content="Aspirin reduces fever and inhibits COX enzymes in adult patients.",
+        source_url="https://example.com/aspirin",
+    )
+    response = "What is aspirin? Hello, this is Bing. Aspirin reduces fever."
+    middleware = ProvenanceMiddleware(Config(matcher="bm25", claim_threshold=0.3))
+    result = middleware.audit("question", [chunk], response)
+
+    skipped = {entry.sentence: entry.reason for entry in result.skipped_sentences}
+    assert skipped["What is aspirin?"] == "question"
+    assert skipped["Hello, this is Bing."] == "greeting"
+    payload = result.model_dump()
+    assert {
+        "sentence": "What is aspirin?",
+        "reason": "question",
+    } in payload["skipped_sentences"]
+
+
+def test_filler_only_response_still_yields_zero_claims() -> None:
+    chunk = Chunk(
+        content="Aspirin reduces fever and inhibits COX enzymes in adult patients.",
+        source_url="https://example.com/aspirin",
+    )
+    middleware = ProvenanceMiddleware(Config(no_claims_policy="not_applicable"))
+    result = middleware.audit(
+        "question",
+        [chunk],
+        "Hello, this is Bing. What can I do for you?",
+    )
+    assert result.claims == []
+    assert len(result.skipped_sentences) == 2

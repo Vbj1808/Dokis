@@ -124,6 +124,7 @@ def _render_summary(
         f"Freshness passed: {_format_bool(result.freshness_passed, use_color)}",
         f"Trust passed: {_format_bool(result.trust_passed, use_color)}",
         f"Sources: {len(allowed_urls)} allowed, {len(blocked_entries)} blocked",
+        f"Skipped sentences: {len(result.skipped_sentences)}",
     ]
     if result.freshness_enabled:
         lines.append(

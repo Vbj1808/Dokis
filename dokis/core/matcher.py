@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
+import re
+from collections import Counter
 from typing import Any
 
 import numpy as np
@@ -36,16 +39,51 @@ def _get_sentence_transformer_class() -> Any | None:
 _MAX_CHUNKS: int = int(os.environ.get("DOKIS_MAX_CHUNKS", 2_000))
 _MAX_CLAIMS: int = int(os.environ.get("DOKIS_MAX_CLAIMS", 500))
 
-# Minimum raw BM25 score the best-matching chunk must achieve before
-# normalization. Scores below this floor indicate only stopword overlap
-# and are treated as no-match regardless of claim_threshold.
-# Overridable via env var for domain tuning.
-_MIN_BM25_RAW_SCORE: float = float(os.environ.get("DOKIS_MIN_BM25_RAW_SCORE", "0.5"))
+# Optional minimum raw BM25 score the best-matching chunk must achieve before
+# it is considered a candidate. Raw BM25 magnitudes depend on corpus size and
+# term rarity, so the default is zero: every positive score reaches coverage
+# evaluation, while non-positive scores remain no-matches. The environment
+# variable is an escape hatch for deployments that need a stricter floor.
+_MIN_BM25_RAW_SCORE: float = float(os.environ.get("DOKIS_MIN_BM25_RAW_SCORE", "0.0"))
 
-# Maximum number of distinct chunk sets to cache BM25 indexes for.
+# Maximum number of distinct chunk sequences to cache BM25 indexes for.
 # Oldest entry is evicted when the limit is reached.
 # Overridable via env var for servers with many distinct chunk sets.
 _MAX_BM25_CACHE_SIZE: int = int(os.environ.get("DOKIS_MAX_BM25_CACHE_SIZE", "32"))
+
+_WORD = re.compile(r"\b[A-Za-z][A-Za-z0-9_-]*\b")
+_LOWER_WORD = re.compile(r"\b[a-z]+(?:'[a-z]+)?\b")
+_NUMBER = re.compile(r"(?<![\w.])\d+(?:,\d{3})*(?:\.\d+)?%?(?!\w)")
+_NEGATION_WORDS = {
+    "cannot",
+    "never",
+    "neither",
+    "no",
+    "nor",
+    "not",
+    "without",
+}
+_NEGATION_CONTRACTIONS = {
+    "ain't",
+    "aren't",
+    "can't",
+    "couldn't",
+    "didn't",
+    "doesn't",
+    "don't",
+    "hadn't",
+    "hasn't",
+    "haven't",
+    "isn't",
+    "mustn't",
+    "needn't",
+    "shan't",
+    "shouldn't",
+    "wasn't",
+    "weren't",
+    "won't",
+    "wouldn't",
+}
 
 
 def _cosine_similarity(
@@ -75,13 +113,320 @@ def _unsupported_claim(text: str) -> Claim:
     )
 
 
+# Compact English stopword set used only for confidence coverage. BM25 itself
+# continues to use bm25s' built-in stopword handling; negation is checked
+# separately before these terms are removed.
+_STOPWORDS = {
+    "a",
+    "about",
+    "above",
+    "after",
+    "again",
+    "against",
+    "all",
+    "am",
+    "an",
+    "and",
+    "any",
+    "are",
+    "as",
+    "at",
+    "be",
+    "because",
+    "been",
+    "before",
+    "being",
+    "below",
+    "between",
+    "both",
+    "but",
+    "by",
+    "can",
+    "could",
+    "did",
+    "do",
+    "does",
+    "doing",
+    "down",
+    "during",
+    "each",
+    "few",
+    "for",
+    "from",
+    "further",
+    "had",
+    "has",
+    "have",
+    "having",
+    "he",
+    "her",
+    "here",
+    "hers",
+    "herself",
+    "him",
+    "himself",
+    "his",
+    "how",
+    "i",
+    "if",
+    "in",
+    "into",
+    "is",
+    "it",
+    "its",
+    "itself",
+    "just",
+    "me",
+    "more",
+    "most",
+    "my",
+    "myself",
+    "no",
+    "nor",
+    "not",
+    "now",
+    "of",
+    "off",
+    "on",
+    "once",
+    "only",
+    "or",
+    "other",
+    "our",
+    "ours",
+    "ourselves",
+    "out",
+    "over",
+    "own",
+    "same",
+    "she",
+    "should",
+    "so",
+    "some",
+    "such",
+    "than",
+    "that",
+    "the",
+    "their",
+    "theirs",
+    "them",
+    "themselves",
+    "then",
+    "there",
+    "these",
+    "they",
+    "this",
+    "those",
+    "through",
+    "to",
+    "too",
+    "under",
+    "until",
+    "up",
+    "very",
+    "was",
+    "we",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "while",
+    "who",
+    "whom",
+    "why",
+    "will",
+    "with",
+    "you",
+    "your",
+    "yours",
+    "yourself",
+    "yourselves",
+}
+
+
+def _light_stem(token: str) -> str:
+    """Return a conservative English stem for coverage comparison.
+
+    This is intentionally much lighter than a Porter stemmer: it normalises
+    common plural, ``-ed``, and ``-ing`` inflections so forms such as
+    ``reduce``/``reduced``/``reduces`` compare equal without conflating
+    unrelated words.
+    """
+    word = token.lower().strip("_")
+    if len(word) <= 3:
+        return word
+
+    if len(word) > 4 and word.endswith("ies"):
+        stem = f"{word[:-3]}y"
+    elif len(word) > 5 and word.endswith("ing"):
+        stem = word[:-3]
+        if len(stem) > 3 and stem[-1] == stem[-2] and stem[-1] not in "aeiou":
+            stem = stem[:-1]
+    elif len(word) > 4 and word.endswith("ed"):
+        stem = word[:-2]
+        if len(stem) > 3 and stem[-1] == stem[-2] and stem[-1] not in "aeiou":
+            stem = stem[:-1]
+    elif len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        stem = word[:-1]
+    else:
+        stem = word
+
+    # Normalising a terminal silent "e" makes reduce/reduced/reduces and
+    # raise/raising/raises share the same stem without suffix-strip recursion.
+    if len(stem) > 4 and stem.endswith("e"):
+        stem = stem[:-1]
+    return stem
+
+
+def _content_terms(text: str) -> set[str]:
+    """Return unique stemmed content terms with stopwords removed."""
+    terms: set[str] = set()
+    for match in re.finditer(r"(?u)\b\w\w+\b", text.lower()):
+        token = match.group(0)
+        if token in _STOPWORDS:
+            continue
+        stem = _light_stem(token)
+        if stem:
+            terms.add(stem)
+    return terms
+
+
+def _idf_weight(
+    term: str,
+    document_frequencies: Counter[str],
+    corpus_size: int,
+) -> float:
+    """Return a positive BM25-style inverse-document-frequency weight."""
+    document_frequency = document_frequencies.get(term, 0)
+    numerator = corpus_size - document_frequency + 0.5
+    denominator = document_frequency + 0.5
+    return math.log(1.0 + numerator / denominator)
+
+
+def _coverage_confidence(
+    claim_text: str,
+    chunk_text: str,
+    document_frequencies: Counter[str],
+    corpus_size: int,
+) -> float:
+    """Return the IDF-weighted share of claim terms present in chunk_text."""
+    claim_terms = _content_terms(claim_text)
+    if not claim_terms:
+        return 0.0
+    chunk_terms = _content_terms(chunk_text)
+    total_weight = sum(
+        _idf_weight(term, document_frequencies, corpus_size) for term in claim_terms
+    )
+    if total_weight <= 0.0:
+        return 0.0
+    matched_weight = sum(
+        _idf_weight(term, document_frequencies, corpus_size)
+        for term in claim_terms
+        if term in chunk_terms
+    )
+    return max(0.0, min(1.0, matched_weight / total_weight))
+
+
+def _normalise_number(token: str) -> str:
+    value = token.replace(",", "")
+    suffix = "%" if value.endswith("%") else ""
+    if suffix:
+        value = value[:-1]
+    if "." in value:
+        value = value.rstrip("0").rstrip(".")
+    return f"{value}{suffix}"
+
+
+def _numbers(text: str) -> set[str]:
+    return {_normalise_number(match.group(0)) for match in _NUMBER.finditer(text)}
+
+
+def _capitalised_names(text: str) -> set[str]:
+    """Return capitalised names after the first word, case-normalised."""
+    words = _WORD.findall(text)
+    return {
+        word.lower()
+        for index, word in enumerate(words)
+        if index > 0 and len(word) > 1 and word[0].isupper()
+    }
+
+
+def _chunk_words(text: str) -> set[str]:
+    return {word.lower() for word in _WORD.findall(text)}
+
+
+def _split_chunk_sentences(text: str) -> list[str]:
+    sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip())]
+    return [sentence for sentence in sentences if sentence] or [text]
+
+
+def _closest_chunk_sentence(
+    claim_terms: set[str],
+    chunk_text: str,
+    document_frequencies: Counter[str],
+    corpus_size: int,
+) -> str:
+    """Return the chunk sentence with the largest IDF-weighted claim overlap."""
+    best_sentence = chunk_text
+    best_weight = -1.0
+    for sentence in _split_chunk_sentences(chunk_text):
+        sentence_terms = _content_terms(sentence)
+        weight = sum(
+            _idf_weight(term, document_frequencies, corpus_size)
+            for term in claim_terms
+            if term in sentence_terms
+        )
+        if weight > best_weight:
+            best_weight = weight
+            best_sentence = sentence
+    return best_sentence
+
+
+def _is_negated(text: str) -> bool:
+    lower = text.lower().replace("’", "'")
+    words = set(_LOWER_WORD.findall(lower))
+    if words & (_NEGATION_WORDS | _NEGATION_CONTRACTIONS):
+        return True
+    return bool(re.search(r"\b\w+n['’]t\b", lower))
+
+
+def _has_lexical_contradiction(
+    claim_text: str,
+    chunk_text: str,
+    document_frequencies: Counter[str],
+    corpus_size: int,
+) -> bool:
+    """Detect shallow number/name mismatches and negation disagreement.
+
+    This is a conservative lexical contradiction guard, not an entailment
+    model. It does not attempt synonym or antonym detection.
+    """
+    chunk_numbers = _numbers(chunk_text)
+    if any(number not in chunk_numbers for number in _numbers(claim_text)):
+        return True
+
+    chunk_words = _chunk_words(chunk_text)
+    if any(name not in chunk_words for name in _capitalised_names(claim_text)):
+        return True
+
+    closest_sentence = _closest_chunk_sentence(
+        _content_terms(claim_text),
+        chunk_text,
+        document_frequencies,
+        corpus_size,
+    )
+    return _is_negated(claim_text) != _is_negated(closest_sentence)
+
+
 class ClaimMatcher:
     """Matches atomic claim strings to their most likely source chunk.
 
     Supports two strategies controlled by ``config.matcher``:
 
-    - ``"bm25"`` (default): BM25 lexical scoring via bm25s. Zero cold start,
-      zero model download. Scores are normalised per query to ``[0.0, 1.0]``.
+    - ``"bm25"`` (default): BM25 lexical ranking via bm25s. Zero cold start,
+      zero model download. Confidence is the IDF-weighted share of stemmed,
+      non-stopword claim terms present in the top-ranked chunk.
     - ``"semantic"``: SentenceTransformer dense cosine similarity. Loads the
       model once at construction time. Requires ``pip install dokis[semantic]``.
 
@@ -100,10 +445,10 @@ class ClaimMatcher:
         self._config = config
         # SentenceTransformer when matcher="semantic", None otherwise.
         self._model: Any = None
-        # BM25 index cache: frozenset(chunk contents) → bm25s.BM25 instance.
-        # Avoids rebuilding the index on every match() call when the chunk
-        # set is stable across multiple audit() calls.
-        self._bm25_cache: dict[frozenset[str], Any] = {}
+        # BM25 index cache: ordered chunk-content tuple → bm25s.BM25 instance.
+        # Order and duplicates are significant because retrieval positions are
+        # mapped back to the caller-supplied chunks list.
+        self._bm25_cache: dict[tuple[str, ...], Any] = {}
 
         if config.matcher == "semantic":
             sentence_transformer_cls = _get_sentence_transformer_class()
@@ -121,10 +466,12 @@ class ClaimMatcher:
                 )
             if config.claim_threshold > 0.5:
                 logger.warning(
-                    "Dokis: claim_threshold=%.2f with matcher='bm25'. BM25 scores "
-                    "are normalised per-query (best chunk = 1.0), not absolute. "
-                    "Values above 0.5 may be overly strict. Consider 0.3–0.5 for "
-                    "BM25 or switch to matcher='semantic' for geometric thresholds.",
+                    "Dokis: claim_threshold=%.2f with matcher='bm25'. BM25 "
+                    "confidence is IDF-weighted claim-term coverage, not "
+                    "geometric similarity. Values above 0.5 may reject "
+                    "paraphrased or partly overlapping claims. Consider "
+                    "0.3–0.5 for BM25 or switch to matcher='semantic' for "
+                    "geometric thresholds.",
                     config.claim_threshold,
                 )
             if config.model != "all-MiniLM-L6-v2":
@@ -180,9 +527,9 @@ class ClaimMatcher:
     def _get_bm25_index(self, chunk_texts: list[str]) -> Any:  # returns bm25s.BM25
         """Return a cached BM25 index for chunk_texts, building if needed.
 
-        The cache key is a frozenset of the chunk text strings. Order
-        does not matter for BM25 indexing - the same set of chunks
-        always produces the same index regardless of input order.
+        The cache key is the ordered tuple of chunk text strings. Order and
+        duplicate entries are significant because retrieved document positions
+        are mapped back into the caller-supplied ``chunks`` list.
 
         Args:
             chunk_texts: The content strings of the chunks to index.
@@ -190,7 +537,7 @@ class ClaimMatcher:
         Returns:
             A bm25s.BM25 instance indexed on chunk_texts.
         """
-        cache_key: frozenset[str] = frozenset(chunk_texts)
+        cache_key: tuple[str, ...] = tuple(chunk_texts)
         if cache_key not in self._bm25_cache:
             if len(self._bm25_cache) >= _MAX_BM25_CACHE_SIZE:
                 # Evict the oldest entry (insertion-order dict, Python 3.7+).
@@ -207,13 +554,15 @@ class ClaimMatcher:
         return self._bm25_cache[cache_key]
 
     def _match_bm25(self, claims: list[str], chunks: list[Chunk]) -> list[Claim]:
-        """Match claims to chunks using BM25 lexical scoring.
+        """Match claims to chunks using BM25 lexical ranking.
 
-        Builds a BM25 index over chunk contents, queries it once per claim.
-        Raw BM25 scores are only normalised to [0.0, 1.0] when the best
-        score for a query clears ``_MIN_BM25_RAW_SCORE`` (default 0.5).
-        Below this floor, the claim is unsupported with confidence=0.0 -
-        stopword-only overlap is not treated as provenance evidence.
+        BM25 is used only to rank chunks. When the best raw BM25 score is
+        positive and clears ``_MIN_BM25_RAW_SCORE`` (default 0.0), confidence
+        is the IDF-weighted share of unique stemmed, non-stopword claim terms
+        present in that top-ranked chunk. Non-positive scores, or scores below
+        a configured positive floor, make the claim unsupported with
+        confidence=0.0. Shallow number/name mismatches and negation
+        disagreement also make a claim unsupported.
 
         Args:
             claims: Atomic claim strings.
@@ -224,6 +573,10 @@ class ClaimMatcher:
         """
         chunk_texts = [c.content for c in chunks]
         retriever = self._get_bm25_index(chunk_texts)
+        chunk_term_sets = [_content_terms(text) for text in chunk_texts]
+        document_frequencies: Counter[str] = Counter()
+        for terms in chunk_term_sets:
+            document_frequencies.update(terms)
 
         result: list[Claim] = []
         threshold = self._config.claim_threshold
@@ -249,9 +602,9 @@ class ClaimMatcher:
 
             max_score = float(np.max(scores_1d)) if scores_1d.size > 0 else 0.0
 
-            if max_score < _MIN_BM25_RAW_SCORE:
-                # Raw score below floor - stopword-only overlap or empty corpus.
-                # Treat as unsupported regardless of claim_threshold.
+            if max_score <= 0.0 or max_score < _MIN_BM25_RAW_SCORE:
+                # No positive lexical match, or a score below the optional raw
+                # floor. Treat as unsupported regardless of claim_threshold.
                 result.append(
                     Claim(
                         text=claim_text,
@@ -263,18 +616,28 @@ class ClaimMatcher:
                 )
                 continue
 
-            # Raw score clears floor - normalise to [0.0, 1.0] and apply threshold.
-            normalised = scores_1d / max_score
-            best_rank = int(np.argmax(normalised))
+            best_rank = int(np.argmax(scores_1d))
             best_orig_idx = int(indices_1d[best_rank])  # original chunk index
-            best_score = float(normalised[best_rank])
-            supported = best_score >= threshold
-            best_chunk = chunks[best_orig_idx] if supported else None
+            candidate_chunk = chunks[best_orig_idx]
+            coverage = _coverage_confidence(
+                claim_text,
+                candidate_chunk.content,
+                document_frequencies,
+                len(chunks),
+            )
+            contradicted = _has_lexical_contradiction(
+                claim_text,
+                candidate_chunk.content,
+                document_frequencies,
+                len(chunks),
+            )
+            supported = coverage >= threshold and not contradicted
+            best_chunk = candidate_chunk if supported else None
             result.append(
                 Claim(
                     text=claim_text,
                     supported=supported,
-                    confidence=best_score,
+                    confidence=coverage,
                     source_chunk=best_chunk,
                     source_url=best_chunk.source_url if best_chunk else None,
                 )

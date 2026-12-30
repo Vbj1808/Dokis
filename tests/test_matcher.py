@@ -58,7 +58,7 @@ def semantic_matcher(fake_semantic_model: None) -> ClaimMatcher:
 
 @pytest.fixture
 def bm25_matcher() -> ClaimMatcher:
-    return ClaimMatcher(Config(matcher="bm25", claim_threshold=0.72))
+    return ClaimMatcher(Config(matcher="bm25", claim_threshold=0.3))
 
 
 @pytest.fixture
@@ -187,8 +187,8 @@ def test_bm25_matcher_returns_supported_false_below_threshold(
 ) -> None:
     """BM25 claims with no content-word overlap are unsupported (confidence=0.0).
 
-    After FIX 1, raw scores below _MIN_BM25_RAW_SCORE are treated as no-match
-    regardless of claim_threshold, so vocabulary-disjoint claims are unsupported.
+    Non-positive raw scores are treated as no-match regardless of
+    claim_threshold, so vocabulary-disjoint claims are unsupported.
     """
     config = Config(matcher="bm25", claim_threshold=0.5)
     strict_matcher = ClaimMatcher(config)
@@ -346,7 +346,7 @@ def test_bm25_matcher_rejects_stopword_only_overlap(
 def test_bm25_matcher_strong_overlap_still_supported(
     bm25_matcher: ClaimMatcher, aspirin_chunk: Chunk, ibuprofen_chunk: Chunk
 ) -> None:
-    """A claim with strong content-word overlap must pass the raw floor.
+    """A claim with strong content-word overlap must receive useful coverage.
 
     Two chunks are required so that IDF is non-trivial (terms appearing
     in only one document score higher than in a single-document corpus).
@@ -355,6 +355,60 @@ def test_bm25_matcher_strong_overlap_still_supported(
     results = bm25_matcher.match(claims, [aspirin_chunk, ibuprofen_chunk])
     assert results[0].supported is True
     assert results[0].confidence > 0.0
+
+
+def _default_floor_corpus(similar_corpus: bool) -> list[Chunk]:
+    chunks = [
+        Chunk(
+            content="Aspirin reduces fever and inhibits COX enzymes.",
+            source_url="https://example.com/aspirin",
+        )
+    ]
+    if similar_corpus:
+        chunks.extend(
+            Chunk(
+                content=f"Aspirin reduces fever, study {study_number} found.",
+                source_url=f"https://example.com/study-{study_number}",
+            )
+            for study_number in range(1, 5)
+        )
+    return chunks
+
+
+@pytest.mark.parametrize("similar_corpus", [False, True])
+def test_bm25_default_raw_floor_allows_exact_match_in_small_or_uniform_corpus(
+    similar_corpus: bool,
+) -> None:
+    """Corpus-size-dependent raw BM25 magnitudes must not reject exact matches."""
+    matcher = ClaimMatcher(Config())
+    result = matcher.match(
+        ["Aspirin reduces fever."],
+        _default_floor_corpus(similar_corpus),
+    )[0]
+    assert result.supported is True
+    assert result.confidence == 1.0
+    assert result.source_url is not None
+
+
+@pytest.mark.parametrize("similar_corpus", [False, True])
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Bleach cures cancer.",
+        "Aspirin cures cancer in humans.",
+        "Aspirin does not reduce fever.",
+        "It is what it is with the of.",
+    ],
+)
+def test_bm25_default_raw_floor_still_rejects_unsupported_claims(
+    similar_corpus: bool,
+    claim: str,
+) -> None:
+    matcher = ClaimMatcher(Config())
+    result = matcher.match([claim], _default_floor_corpus(similar_corpus))[0]
+    assert result.supported is False
+    assert result.source_chunk is None
+    assert result.source_url is None
 
 
 def test_bm25_min_raw_score_env_override(
@@ -477,3 +531,129 @@ def test_matcher_cosine_similarity_matches_sklearn_output(
     b_n = b / np.linalg.norm(b, axis=1, keepdims=True)
     expected = (a_n @ b_n.T).astype(np.float64)
     np.testing.assert_allclose(got, expected, atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# BM25 regression tests for caching, coverage confidence, and contradictions
+# ---------------------------------------------------------------------------
+
+
+def _provenance_chunks() -> list[Chunk]:
+    return [
+        Chunk(
+            content=(
+                "Aspirin reduces fever and inhibits COX enzymes in adult patients."
+            ),
+            source_url="https://example.com/aspirin",
+        ),
+        Chunk(
+            content="Paris is the capital of France and hosts the Louvre museum.",
+            source_url="https://example.com/paris",
+        ),
+        Chunk(
+            content="Metformin lowers blood glucose in type 2 diabetes patients.",
+            source_url="https://example.com/metformin",
+        ),
+    ]
+
+
+def test_bm25_reordered_chunks_keep_correct_source_url() -> None:
+    """Positions must be cached with the ordered corpus, not as a frozenset."""
+    matcher = ClaimMatcher(Config(matcher="bm25", claim_threshold=0.3))
+    chunks = _provenance_chunks()
+    orders = [
+        (0, 1, 2),
+        (0, 2, 1),
+        (1, 0, 2),
+        (1, 2, 0),
+        (2, 0, 1),
+        (2, 1, 0),
+    ]
+    for order in orders:
+        ordered = [chunks[index] for index in order]
+        result = matcher.match(["Paris is the capital of France."], ordered)[0]
+        assert result.supported is True
+        assert result.source_url == "https://example.com/paris"
+        assert result.source_chunk is not None
+        assert result.source_chunk.content == chunks[1].content
+
+
+def test_bm25_duplicate_chunks_do_not_crash_and_still_cite_correct_source() -> None:
+    matcher = ClaimMatcher(Config(matcher="bm25", claim_threshold=0.3))
+    aspirin, paris, _ = _provenance_chunks()
+    first = matcher.match(["Paris is the capital of France."], [aspirin, paris])[0]
+    second = matcher.match(
+        ["Paris is the capital of France."],
+        [aspirin, aspirin, paris],
+    )[0]
+    assert first.supported is True
+    assert second.supported is True
+    assert first.source_url == "https://example.com/paris"
+    assert second.source_url == "https://example.com/paris"
+    assert second.source_chunk == paris
+
+
+def test_bm25_partly_covered_claim_respects_low_and_high_thresholds() -> None:
+    claim = (
+        "Paris is the capital of France and hosts the Louvre museum in the region."
+    )
+    chunks = _provenance_chunks()
+    low = ClaimMatcher(Config(matcher="bm25", claim_threshold=0.5))
+    high = ClaimMatcher(Config(matcher="bm25", claim_threshold=0.9))
+    low_result = low.match([claim], chunks)[0]
+    high_result = high.match([claim], chunks)[0]
+    assert 0.0 < low_result.confidence < 1.0
+    assert low_result.supported is True
+    assert low_result.source_url == "https://example.com/paris"
+    assert high_result.supported is False
+    assert high_result.source_url is None
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Paris is the capital of Germany.",
+        "The Louvre museum is located on Mars.",
+        "Aspirin does not reduce fever in adult patients.",
+        "Metformin lowers blood glucose in type 3 diabetes patients.",
+    ],
+)
+def test_bm25_marks_shallow_contradictions_unsupported_even_at_low_threshold(
+    claim: str,
+) -> None:
+    matcher = ClaimMatcher(Config(matcher="bm25", claim_threshold=0.2))
+    result = matcher.match([claim], _provenance_chunks())[0]
+    assert result.supported is False
+    assert result.source_chunk is None
+    assert result.source_url is None
+
+
+@pytest.mark.parametrize(
+    "claim,expected_url",
+    [
+        ("Paris is the capital of France.", "https://example.com/paris"),
+        ("Aspirin reduced fever in patients.", "https://example.com/aspirin"),
+    ],
+)
+def test_bm25_supports_exact_and_lightly_inflected_claims(
+    claim: str,
+    expected_url: str,
+) -> None:
+    matcher = ClaimMatcher(Config(matcher="bm25", claim_threshold=0.5))
+    result = matcher.match([claim], _provenance_chunks())[0]
+    assert result.supported is True
+    assert result.source_url == expected_url
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Antonym contradiction detection requires entailment or a lexicon; "
+        "the deterministic BM25 matcher intentionally does not hardcode pairs."
+    ),
+)
+def test_bm25_marks_antonym_contradiction_unsupported() -> None:
+    matcher = ClaimMatcher(Config(matcher="bm25", claim_threshold=0.5))
+    claim = "Metformin raises blood glucose in type 2 diabetes patients."
+    result = matcher.match([claim], _provenance_chunks())[0]
+    assert result.supported is False

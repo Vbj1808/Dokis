@@ -39,7 +39,7 @@ Dokis does three trust checks in one deterministic runtime pass:
 
 **1. Pre-retrieval enforcement.** Strip chunks whose source URL is not on your allowlist before they enter the prompt.
 
-**2. Post-generation support auditing.** Extract verifiable factual claims from the response using the default deterministic Claimify-inspired extractor. Match each claim to the best supporting chunk using BM25 lexical scoring by default. Build a `claim → chunk → URL` provenance map. Compute a compliance rate.
+**2. Post-generation support auditing.** Extract verifiable factual claims from the response using the default deterministic Claimify-inspired extractor. Rank chunks with BM25 by default, then score confidence as IDF-weighted claim-term coverage of the best chunk, with shallow number/name and negation contradiction checks. Build a `claim → chunk → URL` provenance map. Compute a compliance rate.
 
 **3. Temporal trust evaluation.** If freshness policy is configured, derive source age from chunk metadata and distinguish `supported_fresh`, `supported_stale`, and `unsupported`. Return stale-source details, freshness-aware claim verdicts, policy issues, and a final trust verdict.
 
@@ -80,6 +80,7 @@ print(result.verification_status)  # "verified" | "failed" | "indeterminate" | "
 print(result.provenance_map)    # {"Aspirin inhibits...": "https://pubmed.com/1"}
 print(result.violations)        # claims with no source
 print(result.claim_verdicts)    # supported_fresh / supported_stale / unsupported
+print(result.skipped_sentences) # sentences excluded before matching, with reasons
 print(result.policy_issues)     # [] | ["blocked_sources"] | ...
 print(result.enforcement_mode)  # "guardrail"
 print(result.enforcement_verdict)  # "passed"
@@ -97,7 +98,8 @@ file, Dokis loads it automatically so the report reflects your real allowlist,
 threshold, matcher, freshness policy, and enforcement mode. Use `--config path/to/file.toml` to
 override that discovery. Use `--no-color` for plain output. Exit code is `0`
 when the full trust result passes, `1` when it fails policy/trust checks, and `2`
-for CLI/input errors.
+for CLI/input errors. The report includes a count of response sentences skipped
+before claim matching.
 
 ### With config
 
@@ -225,12 +227,18 @@ then pass.
 interface for new configs and examples.
 
 `extractor="claimify"` is the default deterministic extractor. It is
-English-oriented and Claimify-inspired, with verifiable-claim selection,
-conservative decomposition, and simple bullet/list handling for RAG-style
-answers. It does not reproduce Claimify, does not perform citation
-faithfulness checks or full decontextualization, and does not add an LLM, API,
-model, or mandatory dependency. The legacy splitter remains available with
-`extractor="regex"` for users who want the old sentence-boundary behavior.
+English-oriented and Claimify-inspired. It keeps declarative sentences by
+default, skips only clear non-claims (questions, greetings/meta text, heading
+labels and incomplete list lead-ins, bare citations/URLs, fragments, pure
+opinion, and empty directives), and performs conservative decomposition plus
+simple bullet/list handling for RAG-style answers. A complete clause before a
+colon is audited as a claim with the colon normalised to a full stop rather
+than skipped wholesale. It does not reproduce Claimify, does not
+perform citation faithfulness checks or full decontextualization, and does not
+add an LLM, API, model, or mandatory dependency. Excluded sentences are
+reported in `result.skipped_sentences` with machine-readable reasons. The
+legacy splitter remains available with `extractor="regex"` for users who want
+the old sentence-boundary behavior.
 
 ### Claim extraction benchmark
 
@@ -244,7 +252,7 @@ On the public `microsoft/claimify-dataset` factual-claim selection benchmark:
 |---|---:|---:|---:|
 | `regex` | 0.645 | 0.975 | 0.776 |
 | `nltk` | 0.645 | 0.976 | 0.776 |
-| `claimify` default | **0.742** | 0.881 | **0.805** |
+| `claimify` default | **0.650** | 0.989 | **0.785** |
 
 This benchmark measures Selection-stage factual-claim detection only. It does
 not measure full Claimify reproduction, element-level coverage, citation
@@ -263,7 +271,7 @@ and compares extractor selection against the dataset's
 package contract and adds no mandatory dependency.
 
 **`claim_threshold` by matcher:**
-- `matcher="bm25"`: normalised per-query BM25 score. Recommended: `0.3–0.5`.
+- `matcher="bm25"`: IDF-weighted share of stemmed, non-stopword claim terms found in the best BM25-ranked chunk. Recommended: `0.3–0.5`. Higher values can reject paraphrased or partly overlapping claims.
 - `matcher="semantic"`: cosine similarity. Recommended: `0.65–0.85`.
 
 **Freshness policy:**
@@ -316,6 +324,7 @@ result.enforcement_mode        # "audit" | "guardrail" | "enforce"
 result.enforcement_verdict     # "passed" | "..._failed" | "enforce_raised"
 result.raised_on_violation     # bool
 result.claims            # list[Claim] (full per-claim audit records)
+result.skipped_sentences  # list[SkippedSentence] excluded before matching
 
 claim.text               # str
 claim.supported          # bool
@@ -325,6 +334,9 @@ claim.source_chunk       # Chunk | None
 claim.freshness_status   # "fresh" | "stale" | "unknown" | "not_applicable"
 claim.source_date        # date | None
 claim.source_age_days    # int | None
+
+skipped.sentence         # str
+skipped.reason           # machine-readable str (for example "question" or "meta_text")
 
 blocked.url              # str
 blocked.domain           # str | None
@@ -363,9 +375,14 @@ Dokis never reports success when claims were not evaluated against evidence.
 - Extractor and matcher errors (e.g. a failing `llm_fn`) propagate as
   exceptions; they are never turned into a result.
 
-Dokis grounding uses BM25 (or embedding) similarity. A `verified` outcome means
-claims are lexically/semantically grounded in allowed sources - not that the
-sources logically entail them.
+Dokis grounding uses BM25 lexical coverage (or embedding similarity). A
+`verified` outcome means claims are lexically/semantically grounded in allowed
+sources - not that the sources logically entail them. BM25 confidence values
+are therefore not comparable with releases that normalised every best match to
+`1.0`, and paraphrased or partly overlapping claims may now fail at high
+thresholds. Shallow contradiction checks can reject number/name mismatches and
+negation disagreement, but antonym detection still requires an entailment
+model and is out of scope.
 
 ---
 
@@ -387,7 +404,7 @@ Measured on Python 3.12. Medians over 10 warm runs.
 | `bm25` (default) | **0.96 ms** | 1.29 ms |
 | `semantic` | **21.99 ms** | 31.45 ms |
 
-BM25 is **23× faster** per audit call. The BM25 index is cached per chunk set - repeated calls against the same chunks stay sub-millisecond.
+BM25 is **23× faster** per audit call. The BM25 index is cached per ordered chunk sequence - repeated calls against the same chunks in the same order stay sub-millisecond.
 
 ### Install footprint
 

@@ -220,6 +220,49 @@ def test_middleware_bm25_grounded_response_passes(
     assert result.compliance_rate > 0.0
 
 
+def test_middleware_bm25_default_floor_small_corpus_partial_compliance() -> None:
+    """A one-chunk corpus must not fail exact matches because raw BM25 is small."""
+    chunk = Chunk(
+        content="Aspirin reduces fever and inhibits COX enzymes.",
+        source_url="https://example.com/aspirin",
+    )
+    middleware = ProvenanceMiddleware(Config())
+    result = middleware.audit(
+        "What reduces fever?",
+        [chunk],
+        "Aspirin reduces fever. Bleach cures cancer.",
+    )
+
+    assert len(result.claims) == 2
+    assert result.claims[0].supported is True
+    assert result.claims[1].supported is False
+    assert result.compliance_rate == 0.5
+    assert result.trust_passed is False
+
+
+def test_middleware_audits_complete_claim_before_colon() -> None:
+    chunk = Chunk(
+        content="Aspirin reduces fever and inhibits COX enzymes.",
+        source_url="https://example.com/aspirin",
+    )
+    middleware = ProvenanceMiddleware(Config())
+    result = middleware.audit(
+        "What reduces fever?",
+        [chunk],
+        "Bleach cures cancer in these cases:\n- Aspirin reduces fever.",
+    )
+
+    assert [claim.text for claim in result.claims] == [
+        "Bleach cures cancer in these cases.",
+        "Aspirin reduces fever.",
+    ]
+    assert result.claims[0].supported is False
+    assert result.claims[1].supported is True
+    assert result.compliance_rate == 0.5
+    assert result.trust_passed is False
+    assert result.skipped_sentences == []
+
+
 @pytest.mark.asyncio
 @pytest.mark.semantic
 async def test_aaudit_does_not_emit_deprecation_warning(
@@ -411,4 +454,5 @@ def test_middleware_result_serialization_includes_reporting_fields(
     assert "policy_issues" in payload
     assert "trust_passed" in payload
     assert "source_freshness_details" in payload
+    assert "skipped_sentences" in payload
     assert payload["has_blocked_sources"] is True

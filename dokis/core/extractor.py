@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import logging
 import re as _re
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 # nltk is an optional dependency (pip install dokis[nltk]).
@@ -16,6 +15,7 @@ with contextlib.suppress(ImportError):
     import nltk  # type: ignore[import-untyped]
 
 from dokis.config import Config
+from dokis.models import SkippedSentence
 
 logger = logging.getLogger(__name__)
 
@@ -25,9 +25,9 @@ class ExtractedClaim:
     """Internal detailed extraction record.
 
     ``extractor="claimify"`` is deterministic and English-oriented in v2. Its
-    rule-based verb detection, meta/filler filtering, and capability-claim
-    handling are English-specific. Non-English users should use ``regex``,
-    ``nltk``, or a custom ``llm_fn`` for now.
+    keep-by-default non-claim filtering, verb-guided compound splitting, and
+    list handling are English-specific. Non-English users should use
+    ``regex``, ``nltk``, or a custom ``llm_fn`` for now.
     """
 
     text: str
@@ -36,9 +36,8 @@ class ExtractedClaim:
     flags: tuple[str, ...] = ()
 
 
-# Minimum word count for a sentence to be considered an atomic claim.
-# Transitions and headings (e.g. "In summary." / "For example.") fall below
-# this threshold and are not useful for provenance matching.
+# Minimum word count used by the legacy regex, nltk, and llm extraction paths.
+# The default claimify path has its own keep-by-default non-claim filtering.
 _MIN_WORDS = 8
 
 # Prompt template used when extractor="llm". The user-supplied llm_fn must
@@ -138,9 +137,6 @@ _DIRECTIVE_PREFIXES = (
     "you should ",
 )
 _AMBIGUOUS_PRONOUNS = {"it", "this", "that", "they", "these", "those"}
-_FRAGMENT_PREFIXES = ("but ", "or ", "without ", "to ")
-_GENERIC_PREDICATES = {"work", "works", "worked", "working"}
-_WEAK_PREDICATE_COMPLEMENTS = {"best", "fine", "great", "ok", "okay", "well"}
 _LEAD_IN_VERBS = {"features", "includes", "provides", "supports"}
 _SUBJECT_ONLY_LEAD_IN_VERBS = {"features"}
 _SAFE_OBJECT_LIST_VERBS = {"includes", "offers", "provides", "supports"}
@@ -392,15 +388,6 @@ def _starts_with_any(text: str, prefixes: tuple[str, ...]) -> bool:
     return any(text.startswith(prefix) for prefix in prefixes)
 
 
-def _has_factual_anchor(sentence: str) -> bool:
-    lower = sentence.lower()
-    return bool(
-        _re.search(r"\b\d{4}\b|\b\d+(?:\.\d+)?\b", sentence)
-        or _re.search(r"\b(?:is|are|was|were|has|have|had)\b", lower)
-        or _re.search(r"\b[A-Z]{2,}\d*\b", sentence)
-    )
-
-
 def _has_concrete_anchor(sentence: str) -> bool:
     return bool(
         _re.search(r"\b\d{4}\b|\b\d+(?:\.\d+)?%?\b", sentence)
@@ -421,119 +408,10 @@ def _starts_with_ambiguous_pronoun(sentence: str) -> bool:
     return token in _AMBIGUOUS_PRONOUNS if token is not None else False
 
 
-def _has_supported_ambiguous_reference(sentence: str) -> bool:
-    lower = sentence.lower()
-    if _looks_like_demonstrative_noun_claim(sentence):
-        return True
-    if _looks_like_substantive_pronoun_claim(sentence):
-        return True
-    if _looks_like_classification_claim(lower):
-        return True
-    if _looks_like_passive_use_claim(lower):
-        return True
-    if _looks_like_pronoun_effect_claim(lower):
-        return True
-    if _has_strong_ambiguous_anchor(sentence):
-        return True
-    if _first_token(sentence) != "it":
-        return False
-    words = [match.group(0).lower() for match in _TOKEN.finditer(sentence)]
-    verb_index = _find_first_verb_index(words)
-    if verb_index is None:
-        return False
-    verb = words[verb_index]
-    if verb in _GENERIC_PREDICATES:
-        return False
-    if verb in _AUXILIARY_VERBS:
-        return _looks_like_definitional_it_claim(words, verb_index)
-    return len(words) >= 6
-
-
-def _looks_like_substantive_pronoun_claim(sentence: str) -> bool:
-    words = [match.group(0).lower() for match in _TOKEN.finditer(sentence)]
-    if len(words) < 5 or words[0] not in _AMBIGUOUS_PRONOUNS:
-        return False
-    if words[1] in {"has", "have", "had"}:
-        return words[2] not in _OPINION_WORDS
-    if words[1] in {"can", "could", "may", "might"} and len(words) > 3:
-        return words[2] not in _GENERIC_PREDICATES
-    if words[1] in {"is", "are", "was", "were"}:
-        complement_index = 2
-        if words[complement_index] in {"also", "mostly", "currently", "originally"}:
-            complement_index += 1
-        if complement_index >= len(words):
-            return False
-        complement = words[complement_index]
-        return complement not in _OPINION_WORDS | _GENERIC_PREDICATES
-    return False
-
-
-def _looks_like_demonstrative_noun_claim(sentence: str) -> bool:
-    words = [match.group(0).lower() for match in _TOKEN.finditer(sentence)]
-    if len(words) < 5 or words[0] not in {"this", "that", "these", "those"}:
-        return False
-    if words[1] in _AUXILIARY_VERBS or words[1] in _GENERIC_PREDICATES:
-        return False
-    return _find_first_verb_index(words) is not None
-
-
-def _looks_like_classification_claim(lower: str) -> bool:
-    return bool(
-        _re.search(
-            r"\b(?:is|are|was|were)\s+(?:also\s+)?"
-            r"(?:called|known as|referred to as)\s+\w+",
-            lower,
-        )
-    )
-
-
-def _looks_like_passive_use_claim(lower: str) -> bool:
-    return bool(
-        _re.search(
-            r"\b(?:is|are|was|were|has been|have been)\s+(?:originally\s+)?"
-            r"(?:used|adopted|introduced|developed|created|designed|displayed|"
-            r"found|derived|shown|discovered|thought|believed|regarded|influenced)\b",
-            lower,
-        )
-    )
-
-
-def _looks_like_pronoun_effect_claim(lower: str) -> bool:
-    return bool(
-        _re.search(
-            r"\b(?:helps?|can help|may help)\s+(?:them|it|people|users|patients)\s+\w+",
-            lower,
-        )
-        or _re.search(
-            r"\b(?:encourage|encourages|promote|promotes|prevent|prevents|reduce|reduces)\s+"
-            r"\w+",
-            lower,
-        )
-    )
-
-
-def _looks_like_definitional_it_claim(words: Sequence[str], verb_index: int) -> bool:
-    if verb_index + 2 >= len(words):
-        return False
-    return (
-        words[verb_index] in {"is", "was"}
-        and words[verb_index + 1] in {"a", "an", "the"}
-        and words[verb_index + 2] not in _OPINION_WORDS
-    )
-
-
 def _claim_flags(sentence: str) -> tuple[str, ...]:
     if _starts_with_ambiguous_pronoun(sentence):
         return ("ambiguous_reference",)
     return ()
-
-
-def _has_strong_ambiguous_anchor(sentence: str) -> bool:
-    return bool(
-        _re.search(r"\b\d{4}\b|\b\d+(?:\.\d+)?%?\b", sentence)
-        or _re.search(r"\b[A-Z]{2,}\d*\b", sentence)
-        or _re.search(r"\b[a-z]+(?:_[a-z0-9]+)+\b", sentence)
-    )
 
 
 def _has_explicit_subject(sentence: str) -> bool:
@@ -545,64 +423,15 @@ def _has_explicit_subject(sentence: str) -> bool:
     return subject not in _AMBIGUOUS_PRONOUNS
 
 
-def _has_nontrivial_predicate(sentence: str) -> bool:
-    words = [match.group(0).lower() for match in _TOKEN.finditer(sentence)]
-    for index, word in enumerate(words):
-        if _is_verb_like(word):
-            if word in _GENERIC_PREDICATES:
-                return _generic_predicate_has_substantive_complement(words, index)
-            if word in _AUXILIARY_VERBS:
-                if index + 1 >= len(words):
-                    return False
-                complement = words[index + 1]
-                if complement in _OPINION_WORDS or complement in _GENERIC_PREDICATES:
-                    return False
-            return index + 1 < len(words)
-    return False
-
-
-def _generic_predicate_has_substantive_complement(
-    words: Sequence[str],
-    index: int,
-) -> bool:
-    if index + 1 >= len(words):
-        return False
-    complement = words[index + 1]
-    if complement in _WEAK_PREDICATE_COMPLEMENTS or complement in _OPINION_WORDS:
-        return False
-    return complement in {"as", "because", "by", "for", "in", "on", "to", "with"}
-
-
-def _has_only_generic_predicate(sentence: str) -> bool:
-    words = [match.group(0).lower() for match in _TOKEN.finditer(sentence)]
-    has_generic = False
-    for word in words:
-        if not _is_verb_like(word):
-            continue
-        if word in _GENERIC_PREDICATES:
-            has_generic = True
-            continue
-        if word not in _AUXILIARY_VERBS:
-            return False
-    return has_generic
-
-
 def _is_non_claim_template(text: str, lower: str) -> bool:
+    """Detect clear meta or structurally incomplete non-claims."""
     if _is_standalone_reference_fragment(text, lower):
         return True
-    if _starts_with_any(lower, _FRAGMENT_PREFIXES):
+    if _is_leading_connector_fragment(text, lower):
         return True
     if _re.match(r"and\s+\w+ing\b", lower):
         return True
     if text.endswith(","):
-        return True
-    if lower.endswith(":") and _is_list_header(lower):
-        return True
-    if lower.endswith(":") and _looks_like_setup_header(lower):
-        return True
-    if _re.search(
-        r"\b(?:there are|there is|there have been)\s+(?:so\s+)?many\b", lower
-    ):
         return True
     if _re.search(r"\bthere is no (?:simple or )?definitive answer\b", lower):
         return True
@@ -615,96 +444,8 @@ def _is_non_claim_template(text: str, lower: str) -> bool:
         return True
     if _re.search(r"\bit depends on\b", lower):
         return True
-    if lower.startswith("as for how "):
-        return True
-    if lower.startswith("as individuals, "):
-        return True
-    if _re.search(r"\bif you have any (?:follow-up |further )?questions\b", lower):
-        return True
-    if _re.search(r"\bthe key is to\b", lower):
-        return True
-    if lower.startswith("according to ") and _re.search(r"\bsome\b.+\binclude$", lower):
-        return True
-    if _re.search(r"\bthese are just some\b", lower):
-        return True
-    if _re.search(r"\bthese are just (?:two|\d+) examples\b", lower):
-        return True
-    if _re.search(r"\bsome possible (?:explanations|causes|solutions)\b", lower):
-        return True
-    if _re.search(r"\b(?:some|many) (?:examples|factors|methods|ways)\b", lower):
-        return True
-    if _looks_like_broad_summary_claim(lower):
-        return True
-    if _re.search(r"\b(?:fascinating|interesting|amazing|wonderful)\b", lower):
-        return not _has_concrete_anchor(text)
-    return False
-
-
-def _looks_like_broad_summary_claim(lower: str) -> bool:
     return bool(
-        _re.search(r"\b(?:has|have|had)?\s*evolved over time to become\b", lower)
-        or _re.search(r"\b(?:changed|impacted) our understanding\b", lower)
-        or _re.search(r"\bopened (?:a )?new windows? into\b", lower)
-        or _re.search(
-            r"\b(?:inspiration|inspired curiosity|mysteries to explore)\b",
-            lower,
-        )
-        or _re.search(r"\bmay be (?:a way|due to|anything)\b", lower)
-        or _re.search(r"\bthis behavior may help\b", lower)
-        or _re.search(r"\b(?:has|have) become an essential part\b", lower)
-        or _re.search(
-            r"\b(?:has|have) (?:its|their|his|her|own) "
-            r"strengths and limitations\b",
-            lower,
-        )
-        or _re.search(r"\bmay work better for some\b", lower)
-        or _re.search(r"\bdifferent \w+ have different ways\b", lower)
-        or _re.search(r"\bexpected to continue to evolve\b", lower)
-        or _re.search(r"\bcan help you get started\b", lower)
-        or _re.search(r"\bthis can help\b", lower)
-        or _re.search(r"\bit is important for\b", lower)
-        or _re.search(r"\bit is important to consider\b", lower)
-        or _re.search(
-            r"\bis a (?:long and diverse|rich and complex|diverse and vibrant) \w+\b",
-            lower,
-        )
-        or _re.search(r"\b(?:complex|personal) topic\b", lower)
-        or _re.search(r"\bcommon problem\b", lower)
-        or _re.search(r"\b(?:huge|very challenging) challenge\b", lower)
-        or _re.search(r"\bnot an easy feat\b", lower)
-        or _re.search(r"\bno single answer\b", lower)
-        or _re.search(r"\bno single or simple solution\b", lower)
-        or _re.search(r"\bit is clear that\b", lower)
-        or _re.search(r"\bmore research is needed\b", lower)
-        or _re.search(r"\bthere are also many .+ challenges\b", lower)
-        or _re.search(r"\b(?:one|another) possible (?:method|way)\b", lower)
-        or _re.search(r"\beach method has its own\b", lower)
-        or _re.search(r"\bnot a perfect solution\b", lower)
-        or _re.search(r"\bcan be a viable alternative\b", lower)
-        or _re.search(r"\bnot conclusive\b", lower)
-        or _re.search(r"\bbeyond any doubt\b", lower)
-        or _re.search(r"\bdon't know how close\b", lower)
-        or _re.search(r"\bcan be anything from\b", lower)
-        or _re.search(r"\ba sense of (?:timelessness|wonder|purpose)\b", lower)
-        or _re.search(r"\bessential part of our\b", lower)
-        or _re.search(r"\b(?:important|benefits) for (?:saving|promoting)\b", lower)
-        or _re.search(r"\bbenefits compared to traditional\b", lower)
-        or _re.search(r"\bwhat's enjoyable\b", lower)
-        or _re.search(r"\bwidely regarded as\b", lower)
-        or _re.search(r"\bdevastating consequences\b", lower)
-        or _re.search(r"\bit is crucial that\b", lower)
-        or _re.search(r"\btogether, we can\b", lower)
-        or _looks_like_advice_gerund_bullet(lower)
-    )
-
-
-def _looks_like_advice_gerund_bullet(lower: str) -> bool:
-    return bool(
-        _re.match(
-            r"(?:intercepting|stemming|recycling|supporting|educating|using|"
-            r"getting|raising|planning|sharing)\b",
-            lower,
-        )
+        _re.search(r"\bif you have any (?:follow-up |further )?questions\b", lower)
     )
 
 
@@ -720,82 +461,278 @@ def _is_standalone_reference_fragment(text: str, lower: str) -> bool:
         return True
     if _re.fullmatch(r"\(?\d{4}\)?", without_markup):
         return True
-    if _BARE_URL.fullmatch(text.strip()):
+    return bool(_BARE_URL.fullmatch(text.strip()))
+
+
+_COLON_LABEL_HEADS = {
+    "benefits",
+    "causes",
+    "considerations",
+    "criteria",
+    "effects",
+    "examples",
+    "features",
+    "findings",
+    "methods",
+    "points",
+    "reasons",
+    "results",
+    "risks",
+    "steps",
+    "symptoms",
+    "types",
+    "ways",
+}
+
+
+_COLON_NOUN_PHRASE_PREPOSITIONS = {
+    "as",
+    "at",
+    "by",
+    "during",
+    "for",
+    "from",
+    "in",
+    "of",
+    "on",
+    "to",
+    "under",
+    "with",
+    "without",
+}
+
+
+def _plausible_predicate_index(words: list[str]) -> int | None:
+    """Return a cautious predicate position for colon-line classification.
+
+    This is not used to reject unknown verbs. It only recognises enough
+    predicate structure to distinguish a complete clause before a colon from
+    a noun-phrase heading. Third-person ``-s`` forms and base forms after
+    plural-looking subjects count as plausible predicates even when absent
+    from the small verb list used for decomposition.
+    """
+    lowered = [word.lower() for word in words]
+    for index, word in enumerate(lowered[1:], start=1):
+        if _is_verb_like(word):
+            return index
+    plural_subject_markers = {"they", "we", "these", "those", "people"}
+    for index, word in enumerate(lowered[1:], start=1):
+        if word in _COLON_NOUN_PHRASE_PREPOSITIONS:
+            continue
+        previous_word = lowered[index - 1]
+        plural_subject = (
+            previous_word.endswith("s") or previous_word in plural_subject_markers
+        )
+        if index == len(lowered) - 1:
+            if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+                return index
+            if plural_subject and word.isalpha():
+                return index
+            continue
+        next_word = lowered[index + 1]
+        next_is_lead_verb = (
+            next_word in _LEAD_IN_VERBS or f"{next_word}s" in _LEAD_IN_VERBS
+        )
+        if (
+            next_word in _COLON_NOUN_PHRASE_PREPOSITIONS
+            or next_word in _AUXILIARY_VERBS
+            or next_is_lead_verb
+        ):
+            continue
+        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+            return index
+        if plural_subject and word.isalpha():
+            return index
+    return None
+
+
+def _colon_text_as_sentence(text: str) -> str:
+    return f"{text[:-1].rstrip()}."
+
+
+def _is_clear_lead_in_tail(words: list[str]) -> bool:
+    if not words:
         return True
-    return lower in {'", or "ok"', "spacewar"}
+    tail = tuple(word.lower() for word in words)
+    return tail in {
+        ("following",),
+        ("the", "following"),
+        ("below",),
+        ("as", "follows"),
+    }
 
 
-def _looks_like_setup_header(lower: str) -> bool:
-    header = lower.rstrip(":")
-    ends_like_setup = bool(
-        _re.search(r"\b(?:by|are|include|includes|following|below|criteria)$", header)
-        or _re.search(r"\b(?:found that|such as|may include)$", header)
+def _is_lead_in_verb(word: str) -> bool:
+    lowered = word.lower()
+    return lowered in _LEAD_IN_VERBS or f"{lowered}s" in _LEAD_IN_VERBS
+
+
+def _looks_like_colon_label(words: list[str]) -> bool:
+    """Detect short label-style noun phrases without requiring a verb list."""
+    return (
+        len(words) <= 4
+        and words[0].lower() not in {"a", "an", "the"}
+        and words[-1].lower() in _COLON_LABEL_HEADS
     )
-    has_setup_topic = bool(
-        _re.search(
-            r"\b(?:criteria|methods|ways|steps|effort|lives|activities|points|"
-            r"studies|policies|interventions|challenges|limitations)\b",
-            header,
-        )
+
+
+def _clear_colon_skip_reason(text: str) -> str | None:
+    """Classify only clear colon-ending headings and incomplete lead-ins."""
+    if not text.endswith(":"):
+        return None
+
+    lower = text.lower().strip(" .?!")
+    if _starts_with_any(lower, _META_PREFIXES):
+        return "meta_text"
+
+    body = text[:-1].strip()
+    words = [match.group(0) for match in _TOKEN.finditer(body)]
+    if not words:
+        return "heading_or_list_lead_in"
+    if _looks_like_colon_label(words):
+        return "heading_or_list_lead_in"
+
+    lowered = [word.lower() for word in words]
+    for index, word in enumerate(lowered[1:], start=1):
+        tail = words[index + 1 :]
+        if (
+            _is_lead_in_verb(word) or word in _AUXILIARY_VERBS
+        ) and _is_clear_lead_in_tail(tail):
+            return "heading_or_list_lead_in"
+
+    predicate_index = _plausible_predicate_index(words)
+    if predicate_index is None:
+        return "heading_or_list_lead_in"
+    return None
+
+
+def _is_leading_connector_fragment(text: str, lower: str) -> bool:
+    """Return whether a connector-led sentence is structurally incomplete.
+
+    Leading ``but``/``or`` fragments are common in broken bullet extraction,
+    but introductory infinitives such as ``To enter the prize, one must ...``
+    are complete factual sentences. Keep those complete forms; only connector
+    text without a plausible following clause is a fragment.
+    """
+    for connector in ("but", "or"):
+        prefix = f"{connector} "
+        if lower.startswith(prefix):
+            remainder = text[len(prefix) :].strip()
+            return not _has_explicit_subject(remainder)
+
+    if lower.startswith("without "):
+        if "," in text:
+            tail = text.split(",", maxsplit=1)[1].strip()
+            return _word_count(tail) < 3
+        return not _has_explicit_subject(text)
+
+    if lower.startswith("to "):
+        if "," not in text:
+            return True
+        tail = text.split(",", maxsplit=1)[1].strip()
+        return _word_count(tail) < 3
+
+    return False
+
+
+def _is_pure_opinion(text: str, lower: str) -> bool:
+    """Detect simple evaluative sentences without factual content."""
+    words = {match.group(0).lower() for match in _TOKEN.finditer(text)}
+    if not words & _OPINION_WORDS:
+        return False
+    simple_evaluative = _re.fullmatch(
+        r"(?:this|that|it|these|those)\s+"
+        r"(?:is|are|was|were|seems|sounds|looks|feels)\s+"
+        r"(?:very|really|so|quite\s+)?\w+",
+        lower,
     )
+    if simple_evaluative:
+        return True
+    generic_evaluative = _re.fullmatch(
+        r"[\w\s'\-]+\s+"
+        r"(?:is|are|was|were|seems|sounds|looks|feels)\s+"
+        r"(?:very|really|so|quite\s+)?\w+",
+        lower,
+    )
+    return bool(generic_evaluative and not _has_concrete_anchor(text))
+
+
+def _is_bare_url_or_citation(sentence: str) -> bool:
+    stripped = sentence.strip()
+    if not stripped:
+        return False
+    without_references = _CITATION_MARKER.sub("", stripped)
+    without_references = _BARE_URL.sub("", without_references)
+    return not without_references.strip(" .;:,\"'()[]*")
+
+
+def _is_greeting(lower: str) -> bool:
     return bool(
-        ends_like_setup and has_setup_topic
+        _re.match(
+            r"^(?:hello|hi|hey|greetings|good morning|good afternoon|good evening)"
+            r"(?:\b|[,.!])",
+            lower,
+        )
     )
 
 
-def _is_list_header(lower: str) -> bool:
-    header = lower.rstrip(":")
-    return bool(
-        _re.search(
-            r"\b(?:include|includes|may include|are|include the following|"
-            r"are the following)$",
-            header,
-        )
-        and _re.search(
-            r"\b(?:some|examples|factors|methods|ways|criteria|changes|"
-            r"causes|solutions|milestones|sources|references|below)\b",
-            header,
-        )
-    )
+def _skip_reason(sentence: str) -> str | None:
+    """Return a machine-readable non-claim reason, or None to keep.
+
+    Selection is deliberately conservative: an unrecognised verb is never a
+    reason to drop a sentence. Only clear non-claims are skipped.
+    """
+    if _is_bare_url_or_citation(sentence):
+        return "bare_url_or_citation"
+
+    text = _clean_claim_text(sentence)
+    if not text:
+        return "empty"
+    lower = text.lower().strip(" .?!")
+    if text.endswith(":"):
+        colon_reason = _clear_colon_skip_reason(text)
+        if colon_reason is not None:
+            return colon_reason
+        text = _colon_text_as_sentence(text)
+        lower = text.lower().strip(" .?!")
+    if _word_count(text) < 3:
+        return "fragment"
+    if text.endswith("?"):
+        return "question"
+    if _is_greeting(lower):
+        return "greeting"
+    if _starts_with_any(lower, _META_PREFIXES):
+        return "meta_text"
+    if _is_standalone_reference_fragment(text, lower):
+        return "bare_url_or_citation"
+    if _is_leading_connector_fragment(text, lower):
+        return "fragment"
+    if _re.match(r"and\s+\w+ing\b", lower) or text.endswith(","):
+        return "fragment"
+
+    has_concrete_anchor = _has_concrete_anchor(text)
+    if (
+        _starts_with_any(lower, _DIRECTIVE_PREFIXES)
+        and not has_concrete_anchor
+        and _word_count(text) <= 6
+    ):
+        return "directive"
+    if _looks_like_equation_claim(text):
+        return None
+
+    if _is_pure_opinion(text, lower):
+        return "pure_opinion"
+    if _is_non_claim_template(text, lower):
+        return "non_claim_template"
+
+    # Declarative text that reaches this point is kept even when its main
+    # verb is absent from the small verb list used by the compound splitter.
+    return None
 
 
 def _is_verifiable_sentence(sentence: str) -> bool:
     """Return whether an English sentence is useful as a factual claim."""
-    text = _clean_claim_text(sentence)
-    if not text:
-        return False
-    lower = text.lower().strip(" .?!")
-    if _word_count(text) < 3:
-        return False
-    if text.endswith("?"):
-        return False
-    if _starts_with_any(lower, _META_PREFIXES):
-        return False
-    if _is_non_claim_template(text, lower):
-        return False
-    has_concrete_anchor = _has_concrete_anchor(text)
-    if _starts_with_any(lower, _DIRECTIVE_PREFIXES) and not has_concrete_anchor:
-        return False
-    if _looks_like_equation_claim(text):
-        return True
-    words = {match.group(0).lower() for match in _TOKEN.finditer(text)}
-    if _has_only_generic_predicate(text):
-        return False
-    if (
-        _re.fullmatch(
-            r"(?:this|that|it)\s+(?:is|was|seems|sounds|looks)\s+\w+",
-            lower,
-        )
-        and words & _OPINION_WORDS
-    ):
-        return False
-    if words & _OPINION_WORDS and not _has_factual_anchor(text):
-        return False
-    if _starts_with_ambiguous_pronoun(text) and not _has_supported_ambiguous_reference(
-        text
-    ):
-        return False
-    return _has_nontrivial_predicate(text)
+    return _skip_reason(sentence) is None
 
 
 def _looks_like_equation_claim(text: str) -> bool:
@@ -845,6 +782,8 @@ def _decompose_compound_claim(sentence: str) -> list[str]:
 
 def _finalize_decomposition(original: str, claims: list[str]) -> list[str] | None:
     finalized = [_ensure_terminal_punctuation(claim) for claim in claims]
+    if any(_starts_with_ambiguous_pronoun(claim) for claim in finalized):
+        return None
     if all(_is_verifiable_sentence(claim) for claim in finalized):
         return finalized
     return None
@@ -975,8 +914,11 @@ def _looks_like_version_or_numeric_object(part: str) -> bool:
     return bool(_re.fullmatch(r"(?:python\s+)?\d+(?:\.\d+)*", part, _re.IGNORECASE))
 
 
-def _claimify_units(response: str) -> list[tuple[str, str]]:
+def _claimify_units(
+    response: str,
+) -> tuple[list[tuple[str, str]], list[SkippedSentence]]:
     units: list[tuple[str, str]] = []
+    skipped: list[SkippedSentence] = []
     lead_subject: str | None = None
     lead_verb: str | None = None
 
@@ -987,6 +929,12 @@ def _claimify_units(response: str) -> list[tuple[str, str]]:
         item = _clean_claim_text(line)
         lead = _parse_lead_in(item)
         if lead is not None:
+            skipped.append(
+                SkippedSentence(
+                    sentence=item,
+                    reason="heading_or_list_lead_in",
+                )
+            )
             lead_subject, lead_verb = lead
             continue
         if lead_subject is not None and lead_verb is not None and item:
@@ -996,8 +944,16 @@ def _claimify_units(response: str) -> list[tuple[str, str]]:
                 continue
         lead_subject = None
         lead_verb = None
+        if item.endswith(":"):
+            colon_reason = _clear_colon_skip_reason(item)
+            if colon_reason is not None:
+                skipped.append(SkippedSentence(sentence=item, reason=colon_reason))
+                continue
+            audited_item = _colon_text_as_sentence(item)
+            units.extend((sentence, item) for sentence in _regex_split(audited_item))
+            continue
         units.extend((sentence, sentence) for sentence in _regex_split(item))
-    return units
+    return units, skipped
 
 
 def _strip_bullet_prefix(line: str) -> str:
@@ -1016,7 +972,9 @@ def _parse_lead_in(line: str) -> tuple[str, str] | None:
     if verb_index is None:
         return None
     verb = words[verb_index].lower()
-    if verb not in _LEAD_IN_VERBS:
+    if not _is_lead_in_verb(verb):
+        return None
+    if not _is_clear_lead_in_tail(words[verb_index + 1 :]):
         return None
     subject = " ".join(words[:verb_index])
     if not subject or subject.lower() in _AMBIGUOUS_PRONOUNS:
@@ -1104,8 +1062,9 @@ class ClaimExtractor:
     def extract(self, response: str | None) -> list[str]:
         """Extract atomic claim sentences from an LLM response.
 
-        Sentences shorter than 8 words are discarded - they are typically
-        transitional phrases that cannot be grounded in a source chunk.
+        The default claimify path keeps declarative factual sentences unless
+        they are clear non-claims. The legacy regex, nltk, and llm paths keep
+        their historic eight-word minimum.
 
         Args:
             response: The raw LLM-generated response text to split.
@@ -1114,16 +1073,28 @@ class ClaimExtractor:
 
         Returns:
             A list of atomic claim strings. Empty when ``response`` is empty
-            or contains no sentences of sufficient length.
+            or contains no extractable claims.
         """
         return [claim.text for claim in self.extract_detailed(response)]
 
     def extract_detailed(self, response: str | None) -> list[ExtractedClaim]:
         """Extract claims with internal provenance metadata."""
+        return self.extract_detailed_with_skipped(response)[0]
+
+    def extract_detailed_with_skipped(
+        self,
+        response: str | None,
+    ) -> tuple[list[ExtractedClaim], list[SkippedSentence]]:
+        """Extract claims and the response sentences excluded before matching.
+
+        ``extract()`` intentionally remains backwards-compatible as
+        ``list[str]``. This detailed method exposes the audit trail needed by
+        middleware without changing that public contract.
+        """
         if response is None:
-            return []
+            return [], []
         if not response.strip():
-            return []
+            return [], []
         if self._config.extractor == "llm":
             return self._extract_detailed_with_llm(response)
         if self._config.extractor == "nltk":
@@ -1133,31 +1104,68 @@ class ClaimExtractor:
         return self._extract_detailed_with_regex(response)
 
     def _extract_with_regex(self, response: str) -> list[str]:
-        return [claim.text for claim in self._extract_detailed_with_regex(response)]
-
-    def _extract_detailed_with_regex(self, response: str) -> list[ExtractedClaim]:
-        sentences = _regex_split(response)
         return [
-            ExtractedClaim(text=s, source_sentence=s, extraction_method="regex")
-            for s in sentences
-            if len(s.split()) >= _MIN_WORDS
+            claim.text for claim in self._extract_detailed_with_regex(response)[0]
         ]
+
+    def _extract_detailed_with_regex(
+        self,
+        response: str,
+    ) -> tuple[list[ExtractedClaim], list[SkippedSentence]]:
+        sentences = _regex_split(response)
+        claims: list[ExtractedClaim] = []
+        skipped: list[SkippedSentence] = []
+        for sentence in sentences:
+            if len(sentence.split()) >= _MIN_WORDS:
+                claims.append(
+                    ExtractedClaim(
+                        text=sentence,
+                        source_sentence=sentence,
+                        extraction_method="regex",
+                    )
+                )
+            else:
+                skipped.append(
+                    SkippedSentence(sentence=sentence, reason="below_min_words")
+                )
+        return claims, skipped
 
     def _extract_with_nltk(self, response: str) -> list[str]:
-        return [claim.text for claim in self._extract_detailed_with_nltk(response)]
-
-    def _extract_detailed_with_nltk(self, response: str) -> list[ExtractedClaim]:
-        sentences: list[str] = nltk.sent_tokenize(response)
         return [
-            ExtractedClaim(text=s, source_sentence=s, extraction_method="nltk")
-            for s in sentences
-            if len(s.split()) >= _MIN_WORDS
+            claim.text for claim in self._extract_detailed_with_nltk(response)[0]
         ]
 
-    def _extract_with_llm(self, response: str) -> list[str]:
-        return [claim.text for claim in self._extract_detailed_with_llm(response)]
+    def _extract_detailed_with_nltk(
+        self,
+        response: str,
+    ) -> tuple[list[ExtractedClaim], list[SkippedSentence]]:
+        sentences: list[str] = nltk.sent_tokenize(response)
+        claims: list[ExtractedClaim] = []
+        skipped: list[SkippedSentence] = []
+        for sentence in sentences:
+            if len(sentence.split()) >= _MIN_WORDS:
+                claims.append(
+                    ExtractedClaim(
+                        text=sentence,
+                        source_sentence=sentence,
+                        extraction_method="nltk",
+                    )
+                )
+            else:
+                skipped.append(
+                    SkippedSentence(sentence=sentence, reason="below_min_words")
+                )
+        return claims, skipped
 
-    def _extract_detailed_with_llm(self, response: str) -> list[ExtractedClaim]:
+    def _extract_with_llm(self, response: str) -> list[str]:
+        return [
+            claim.text for claim in self._extract_detailed_with_llm(response)[0]
+        ]
+
+    def _extract_detailed_with_llm(
+        self,
+        response: str,
+    ) -> tuple[list[ExtractedClaim], list[SkippedSentence]]:
         if self._config.llm_fn is None:
             raise ValueError(
                 "config.extractor='llm' but config.llm_fn is None. "
@@ -1166,21 +1174,45 @@ class ClaimExtractor:
         prompt = _LLM_PROMPT_TEMPLATE.format(response=response)
         raw = self._config.llm_fn(prompt)
         lines = [line.strip() for line in raw.splitlines()]
-        return [
-            ExtractedClaim(text=line, source_sentence=line, extraction_method="llm")
-            for line in lines
-            if len(line.split()) >= _MIN_WORDS
-        ]
+        claims: list[ExtractedClaim] = []
+        skipped: list[SkippedSentence] = []
+        for line in lines:
+            if not line:
+                continue
+            if len(line.split()) >= _MIN_WORDS:
+                claims.append(
+                    ExtractedClaim(
+                        text=line,
+                        source_sentence=line,
+                        extraction_method="llm",
+                    )
+                )
+            else:
+                skipped.append(
+                    SkippedSentence(sentence=line, reason="below_min_words")
+                )
+        return claims, skipped
 
     def _extract_with_claimify(self, response: str) -> list[str]:
-        return [claim.text for claim in self._extract_detailed_with_claimify(response)]
+        return [
+            claim.text for claim in self._extract_detailed_with_claimify(response)[0]
+        ]
 
-    def _extract_detailed_with_claimify(self, response: str) -> list[ExtractedClaim]:
+    def _extract_detailed_with_claimify(
+        self,
+        response: str,
+    ) -> tuple[list[ExtractedClaim], list[SkippedSentence]]:
         claims: list[ExtractedClaim] = []
-        for sentence, source_sentence in _claimify_units(response):
-            if not _is_verifiable_sentence(sentence):
+        units, skipped = _claimify_units(response)
+        for sentence, source_sentence in units:
+            reason = _skip_reason(sentence)
+            if reason is not None:
+                skipped.append(SkippedSentence(sentence=sentence, reason=reason))
                 continue
-            for claim_text in _decompose_compound_claim(sentence):
+            decomposed = _decompose_compound_claim(sentence)
+            if not decomposed:
+                decomposed = [sentence]
+            for claim_text in decomposed:
                 if not _is_verifiable_sentence(claim_text):
                     continue
                 claims.append(
@@ -1191,4 +1223,4 @@ class ClaimExtractor:
                         flags=_claim_flags(claim_text),
                     )
                 )
-        return _deduplicate_claims(claims)
+        return _deduplicate_claims(claims), skipped

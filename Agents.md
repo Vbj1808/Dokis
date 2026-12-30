@@ -102,6 +102,7 @@ dokis.audit(query, chunks, response, config=None)  # returns ProvenanceResult
 dokis.Config
 dokis.Chunk
 dokis.Claim
+dokis.SkippedSentence
 dokis.ProvenanceResult
 dokis.ProvenanceMiddleware
 dokis.ComplianceViolation
@@ -125,8 +126,9 @@ after any edit to `__init__.py`.
 ## claim_threshold
 
 Means different things per matcher:
-- `bm25`: normalised per-query score, relative not absolute. Recommended `0.3–0.5`.
-  Values above `0.5` emit a WARNING.
+- `bm25`: IDF-weighted share of stemmed, non-stopword claim terms present in
+  the best BM25-ranked chunk. Recommended `0.3–0.5`. Values above `0.5` emit
+  a WARNING because paraphrased or partly overlapping claims may be rejected.
 - `semantic`: cosine similarity `[0.0, 1.0]`. Recommended `0.65–0.85`.
 
 Always document this distinction when touching threshold logic.
@@ -135,8 +137,15 @@ Always document this distinction when touching threshold logic.
 
 ## Extractor strategies
 
-- `"regex"` (default) - fast, zero deps, zero network. Filters sentences under
-  8 words.
+- `"claimify"` (default) - deterministic, keep-by-default extraction. Skip
+  only clear non-claims (questions, greetings/meta text, heading labels or
+  incomplete list lead-ins, bare URLs/citations, fragments, pure opinion, and
+  directives with no factual content). Audit complete clauses before colons
+  with the colon normalised to a full stop. Never drop a sentence solely
+  because its verb is not in the splitting verb list. Record skipped sentences
+  and machine-readable reasons in `ProvenanceResult.skipped_sentences`.
+- `"regex"` - legacy fast splitter, zero deps, zero network. Filters sentences
+  under 8 words.
 - `"nltk"` - higher accuracy, requires `pip install dokis[nltk]`. Downloads
   `punkt_tab` once on first construction.
 - `"llm"` - delegates to `config.llm_fn`. Never bundle any LLM client inside
