@@ -14,6 +14,8 @@
 
 ---
 
+**[Try the live demo](https://vbj1808.github.io/Dokis/)**: paste an AI answer and its sources, and see which claims have no source. Runs in your browser.
+
 ## The problem
 
 Every RAG pipeline has the same failure mode. The LLM takes five retrieved chunks, ignores three of them, and generates a response that cites facts from nowhere. Your retriever did its job. Your prompt did its job. The output still contains unsourced claims and you have no way to know until a user catches it.
