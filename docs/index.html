@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Dokis live demo</title>
+<meta name="claude:search" content="An interactive demo of Dokis, an open source Python library for checking AI answers against their sources. Paste an answer and its sources, and threads connect each claim to the source that backs it. Claims with no source get a cut red thread. Deep green page with white sheets.">
+<meta name="description" content="Paste an AI answer and its sources. Dokis links each claim to the source that backs it and flags the ones with none.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap">
+<style>
+:root{--field:#0c5a45;--deep:#07402f;--mint:#a9ecd0;--sheet:#fff;--ink:#10231c;--soft:#51665d;--rule:#d5e0da;--cut:#d92f1c;--cutglow:#ff8b78}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;color-scheme:light;background:var(--field);color:#fff;font:16px/1.5 "Familjen Grotesk",system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1240px;margin:auto;padding-inline:clamp(16px,3vw,36px)}
+a{color:inherit;text-underline-offset:3px}h1,h2,p{margin:0}
+button,input,textarea{font:inherit;color:inherit}button{cursor:pointer}
+:focus-visible{outline:3px solid #ffd84a;outline-offset:2px}
+.sheet{background:var(--sheet);color:var(--ink);border-radius:4px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-block:18px}
+.mark{font-size:26px;font-weight:700;letter-spacing:-.03em;text-decoration:none}
+nav{display:flex;gap:22px}nav a{padding-block:10px}
+.hero{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px 56px;align-items:end;padding-block:22px 26px}
+h1{font-size:clamp(36px,5.4vw,60px);line-height:1.02;letter-spacing:-.035em;font-weight:700;text-wrap:balance}
+.hero p{font-size:18px;color:#dcf3e9;max-width:46ch;padding-bottom:6px}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;padding-bottom:20px}
+.tabs button{min-height:44px;padding:8px 16px;border:1.5px solid #ffffff59;border-radius:99px;background:none;font-weight:500}
+.tabs button:hover{border-color:#fff}.tabs button[aria-pressed=true]{background:#fff;color:var(--deep);border-color:#fff}
+@media(max-width:760px){.hero{grid-template-columns:minmax(0,1fr)}nav a:first-child{display:none}}
+</style>
+<div class="wrap">
+<header><a class="mark" href="https://github.com/Vbj1808/Dokis">dokis</a><nav><a href="https://pypi.org/project/dokis/">PyPI</a><a href="https://github.com/Vbj1808/Dokis">Star on GitHub</a></nav></header>
+<section class="hero"><h1>Pull the thread on any AI answer</h1><p>Dokis ties each claim to the source that backs it. If nothing does, the thread is cut. Pick an example, then edit any text.</p></section>
+<div class="tabs" id="tabs" role="group" aria-label="Examples"></div>
+</div>
+<style>
+.verdict{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 18px;padding-bottom:18px;min-height:62px}
+.verdict strong{font-size:clamp(24px,3vw,34px);line-height:1.15;letter-spacing:-.02em}
+.verdict span{color:#dcf3e9}
+.bench{position:relative;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:clamp(90px,13vw,170px);align-items:start}
+#threads{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:2}
+#threads path{fill:none;stroke:var(--mint);stroke-width:3;stroke-linecap:round}
+#threads path.cut{stroke:var(--cutglow)}
+#threads .new{stroke-dasharray:1;stroke-dashoffset:1;animation:draw .7s cubic-bezier(.3,.7,.2,1) forwards}
+@keyframes draw{to{stroke-dashoffset:0}}
+.sheet>label,.sheet h2{display:block;font-size:15px;font-weight:600;color:var(--soft)}
+.answer{padding:20px 0 8px}.answer>label,.answer h2{padding-inline:22px}
+textarea{display:block;width:100%;border:0;resize:none;background:none;font-family:Newsreader,Georgia,serif;line-height:1.45;field-sizing:content}
+#answer{font-size:21px;padding:6px 22px 20px;min-height:104px}
+.answer h2{border-top:1px solid var(--rule);padding-top:16px;margin-bottom:4px}
+#claims{list-style:none;margin:0;padding:0}
+#claims li{position:relative;padding:12px 30px 12px 22px}
+#claims li+li{border-top:1px solid var(--rule)}
+#claims b{display:block;font:500 18px/1.35 Newsreader,Georgia,serif;overflow-wrap:anywhere}
+#claims small{font-size:14px;color:var(--soft);overflow-wrap:anywhere}
+#claims .no b{color:var(--cut);text-decoration:line-through;text-decoration-thickness:1.5px}
+#claims .no small{color:var(--cut);font-weight:600}#claims .skip b{color:var(--soft)}
+.port{position:absolute;width:14px;height:14px;border-radius:50%;background:var(--field);border:3px solid var(--mint);top:50%;margin-top:-7px;z-index:3}
+#claims .port{right:-7px}#claims .no .port{border-color:var(--cutglow)}
+.src{position:relative;padding:14px 18px 14px 24px;margin-bottom:14px}.src .port{left:-7px}
+.src input{width:calc(100% - 44px);border:0;background:none;font-weight:600;font-size:16px;padding:8px 0;color:var(--field)}
+.src textarea{font-size:18px;padding:4px 0}
+.src .rm{position:absolute;right:4px;top:4px;width:44px;height:44px;border:0;background:none;font-size:22px;color:var(--soft)}
+.src.off{background:#d8e2dd}.src.off textarea{color:var(--soft);text-decoration:line-through}.src.off .port{border-color:#9fb3aa}
+.src em{display:none;font-style:normal;font-weight:600;font-size:14px;color:var(--cut)}.src.off em{display:block}
+#add{min-height:48px;width:100%;border:1.5px dashed #ffffff80;border-radius:4px;background:none;font-weight:500}#add:hover{border-style:solid}
+.note{margin-top:22px;font-size:17px;max-width:70ch;min-height:1.5em}
+.knobs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px 40px;margin-top:30px;padding-block:22px 40px;border-top:1px solid #ffffff40}
+.knobs label{display:block;font-weight:600}.knobs p{font-size:15px;color:#dcf3e9}
+.knobs input[type=range]{width:100%;height:44px;accent-color:var(--mint)}
+.knobs input[type=text]{width:100%;height:44px;margin-block:4px;padding:0 12px;border:1.5px solid #ffffff73;border-radius:4px;background:var(--deep);font-size:16px}
+.knobs input::placeholder{color:#b9d8cb}output{float:right}
+@media(max-width:760px){.bench{grid-template-columns:minmax(0,1fr);gap:18px}#threads,.port{display:none}.knobs{grid-template-columns:minmax(0,1fr)}}
+</style>
+<main class="wrap">
+<div class="verdict" aria-live="polite"><strong id="head"></strong><span id="sub"></span></div>
+<div class="bench" id="bench">
+<div class="sheet answer"><label for="answer">AI answer</label><textarea id="answer" spellcheck="false"></textarea><h2>Claims found</h2><ul id="claims"></ul></div>
+<div><div id="sources"></div><button id="add" type="button">Add a source</button></div>
+<svg id="threads" aria-hidden="true"></svg>
+</div>
+<p class="note" id="note"></p>
+<div class="knobs">
+<div><label for="thr">Word match needed <output id="thrv"></output></label><input type="range" id="thr" min="0" max="1" step=".05"><p>How much of a claim a source must cover. Python: <code>claim_threshold</code></p></div>
+<div><label for="rate">Claims that must pass <output id="ratev"></output></label><input type="range" id="rate" min="0" max="1" step=".05"><p>Below this share, the whole answer fails. Python: <code>min_citation_rate</code></p></div>
+<div><label for="dom">Only trust these sites</label><input type="text" id="dom" placeholder="Any site" autocapitalize="off" spellcheck="false"><p>Separate with commas. Python: <code>allowed_domains</code></p></div>
+</div>
+</main>
+<style>
+.lower{background:var(--deep);padding-block:52px}
+.lower .wrap{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:48px 64px}
+.lower h2{font-size:32px;line-height:1.1;letter-spacing:-.025em;margin-bottom:16px}
+pre{margin:0;padding:20px;border-radius:4px;overflow:auto;max-height:430px;font-size:14px;line-height:1.55}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}.bar h2{margin:0}
+#copy{flex:none;min-height:44px;padding:8px 18px;border:0;border-radius:99px;background:var(--mint);color:var(--deep);font-weight:600}
+.limits p+p{margin-top:14px}.limits p{max-width:58ch;color:#e4f5ed}
+footer{padding-block:24px;font-size:15px;color:#dcf3e9}
+@media(max-width:860px){.lower .wrap{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="lower"><div class="wrap">
+<div><div class="bar"><h2>Run this check in Python</h2><button id="copy" type="button">Copy code</button></div><pre class="sheet" tabindex="0" aria-label="Python code"><code id="code"></code></pre></div>
+<div class="limits"><h2>What it can't do</h2>
+<p>Dokis compares words. It doesn't know what is true, and it doesn't understand meaning.</p>
+<p>Swap "lowers" for "raises" and a false claim can still pass. Add a source about Berlin, and "Paris is the capital of Germany" can pass too, because every word now appears somewhere.</p>
+<p>It can also reject a correct claim that is worded very differently from its source. Start in audit mode and measure it on your own answers before you block anything.</p>
+</div></div></section>
+<footer class="wrap">Everything runs in your browser. The text you type is not uploaded. The examples are made up for this demo.</footer>
+<script id="presets" type="application/json">[{"id": "wrong-capital", "name": "Wrong capital", "answer": "Paris is the capital of Germany. The Louvre is the most visited museum in the world.", "sources": [{"url": "https://atlas.example/paris", "text": "Paris is the capital and largest city of France. It sits on the river Seine."}, {"url": "https://museums.example/louvre", "text": "The Louvre is an art museum in Paris and the most visited museum in the world."}], "domains": [], "threshold": 0.2, "rate": 0.8, "result": {"version": "0.5.0", "ms": 5.660342999988188, "trust": false, "status": "failed", "rate": 0.5, "claims": [{"text": "Paris is the capital of Germany.", "ok": false, "score": 0.3282316583161103, "source": null}, {"text": "The Louvre is the most visited museum in the world.", "ok": true, "score": 1.0, "source": 1}], "skipped": [], "blocked": []}}, {"id": "bleach", "name": "Invented cure", "answer": "Aspirin reduces fever by inhibiting COX enzymes. Bleach cures cancer. Would you like to know more?", "sources": [{"url": "https://pharmacy.example/aspirin", "text": "Aspirin reduces fever and pain by inhibiting COX enzymes, which lowers prostaglandin production."}, {"url": "https://pharmacy.example/ibuprofen", "text": "Ibuprofen is a nonsteroidal anti-inflammatory drug used to treat pain and fever."}], "domains": [], "threshold": 0.2, "rate": 0.8, "result": {"version": "0.5.0", "ms": 0.687487000021747, "trust": false, "status": "failed", "rate": 0.5, "claims": [{"text": "Aspirin reduces fever by inhibiting COX enzymes.", "ok": true, "score": 1.0, "source": 0}, {"text": "Bleach cures cancer.", "ok": false, "score": 0.0, "source": null}], "skipped": [{"text": "Would you like to know more?", "reason": "question"}], "blocked": []}}, {"id": "wrong-number", "name": "Wrong number", "answer": "Northwind reported revenue of $48 million in the third quarter. Gross margin rose to 61 percent. The company opened offices in Oslo and Lisbon.", "sources": [{"url": "https://northwind.example/q3-results", "text": "Northwind reported third quarter revenue of $42 million. Gross margin rose to 61 percent from 58 percent a year earlier."}, {"url": "https://northwind.example/news", "text": "Northwind opened new offices in Oslo and Lisbon during the quarter."}], "domains": [], "threshold": 0.2, "rate": 0.8, "result": {"version": "0.5.0", "ms": 0.6941839999967669, "trust": false, "status": "failed", "rate": 0.6666666666666666, "claims": [{"text": "Northwind reported revenue of $48 million in the third quarter.", "ok": false, "score": 0.6364855690878947, "source": null}, {"text": "Gross margin rose to 61 percent.", "ok": true, "score": 1.0, "source": 0}, {"text": "The company opened offices in Oslo and Lisbon.", "ok": true, "score": 0.6074446133234529, "source": 1}], "skipped": [], "blocked": []}}, {"id": "untrusted-site", "name": "Untrusted site", "answer": "Vitamin C is found in citrus fruit and peppers. Megadoses of vitamin C prevent every cold.", "sources": [{"url": "https://health.example/vitamin-c", "text": "Vitamin C is found in citrus fruit, peppers, strawberries and broccoli."}, {"url": "https://miracle-cures.example/vitamin-c", "text": "Megadoses of vitamin C prevent every cold and every flu."}], "domains": ["health.example"], "threshold": 0.2, "rate": 0.8, "result": {"version": "0.5.0", "ms": 0.9514010000089002, "trust": false, "status": "failed", "rate": 0.5, "claims": [{"text": "Vitamin C is found in citrus fruit and peppers.", "ok": true, "score": 1.0, "source": 0}, {"text": "Megadoses of vitamin C prevent every cold.", "ok": false, "score": 0.049320932831780226, "source": null}], "skipped": [], "blocked": [1]}}, {"id": "missed", "name": "One it misses", "answer": "Metformin raises blood glucose in people with type 2 diabetes. It is usually taken with meals.", "sources": [{"url": "https://pharmacy.example/metformin", "text": "Metformin lowers blood glucose in people with type 2 diabetes. It is usually taken with meals to reduce stomach upset."}], "domains": [], "threshold": 0.2, "rate": 0.8, "result": {"version": "0.5.0", "ms": 0.5225689999974747, "trust": true, "status": "verified", "rate": 1.0, "claims": [{"text": "Metformin raises blood glucose in people with type 2 diabetes.", "ok": true, "score": 0.5545880213291606, "source": 0}, {"text": "It is usually taken with meals.", "ok": true, "score": 1.0, "source": 0}], "skipped": [], "blocked": []}}]</script>
+<script>
+{
+const $=i=>document.getElementById(i),P=JSON.parse($('presets').textContent);
+const NOTES={'wrong-capital':'"Germany" appears in neither source, so the first claim has nothing to hold on to.',
+bleach:'The previous release, Dokis 0.4.0, dropped the bleach claim without checking it and gave this answer a perfect score.',
+'wrong-number':'The source says $42 million, not $48 million. Dokis 0.4.0 gave this answer a perfect score.',
+'untrusted-site':'The megadose claim does have a source, but that site isn\'t on the trusted list, so it doesn\'t count.',
+missed:'The first claim is false, and Dokis passes it. The source says metformin lowers blood glucose. Nearly every other word matches, so the wrong verb slips through.'};
+const REASONS={question:'a question',heading_or_list_lead_in:'a heading'};
+let S,R,py=null,engine='loading',seen='',timer;
+const blank=()=>({id:'',answer:'',sources:[{url:'',text:''}],domains:[],threshold:.2,rate:.8});
+const pct=x=>Math.round(x*100)+'%';
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const grow=t=>{if(!CSS.supports('field-sizing','content')){t.style.height='auto';t.style.height=t.scrollHeight+'px'}};
+const host=u=>{try{return new URL(u).host+new URL(u).pathname.replace(/\/$/,'')}catch{return u||'Untitled source'}};
+
+$('tabs').append(...P.map(p=>{const b=el('button','',p.name);b.type='button';b.dataset.id=p.id;b.onclick=()=>{history.replaceState(null,'','#'+p.id);load(p.id)};return b}),
+ (()=>{const b=el('button','','Start empty');b.type='button';b.dataset.id='';b.onclick=()=>{S=blank();R=null;fill();check()};return b})());
+
+function load(id){const p=P.find(p=>p.id===id)||P[0];S=structuredClone({id:p.id,answer:p.answer,sources:p.sources,domains:p.domains,threshold:p.threshold,rate:p.rate});R=p.result;fill();show();if(py)check()}
+function fill(){
+ $('answer').value=S.answer;$('thr').value=S.threshold;$('rate').value=S.rate;$('dom').value=S.domains.join(', ');
+ for(const b of $('tabs').children)b.setAttribute('aria-pressed',b.dataset.id===S.id);
+ $('note').textContent=NOTES[S.id]||'';seen='';cards();grow($('answer'))}
+function cards(){
+ $('sources').replaceChildren(...S.sources.map((s,i)=>{
+  const d=el('div','sheet src'),u=el('input'),t=el('textarea'),x=el('button','rm','×');
+  u.value=s.url;u.id='url'+i;u.placeholder='https://';u.setAttribute('aria-label','Source '+(i+1)+' address');u.spellcheck=false;
+  t.value=s.text;t.id='text'+i;t.rows=2;t.placeholder='Paste the source text';t.setAttribute('aria-label','Source '+(i+1)+' text');t.spellcheck=false;
+  x.type='button';x.setAttribute('aria-label','Remove source '+(i+1));
+  u.oninput=()=>{s.url=u.value;edited()};t.oninput=()=>{s.text=t.value;grow(t);edited()};
+  x.onclick=()=>{S.sources.splice(i,1);cards();edited()};
+  d.append(el('span','port'),u,x,t,el('em','','Not on your trusted list'));return d}));
+ document.querySelectorAll('.src textarea').forEach(grow)}
+function edited(){$('note').textContent='';for(const b of $('tabs').children)b.setAttribute('aria-pressed','false');S.id='edited';code();clearTimeout(timer);timer=setTimeout(check,220);draw()}
+function check(){
+ if(!py){R=null;show();return}
+ try{R=JSON.parse(py(JSON.stringify({answer:S.answer,sources:S.sources,domains:S.domains,threshold:S.threshold,rate:S.rate})))}
+ catch(e){R={error:String(e.message||e).trim().split('\n').pop()}}
+ show()}
+function show(){
+ $('thrv').textContent=pct(S.threshold);$('ratev').textContent=pct(S.rate);
+ const r=R,list=$('claims');let h,s;
+ if(!r){list.replaceChildren();h=engine==='failed'?'The live checker could not load':'Getting the checker ready';
+  s=engine==='failed'?'The examples still show saved results. Check your connection and reload to test your own text.':'Your text will be checked as soon as Python has loaded.'}
+ else if(r.error){list.replaceChildren();h='That could not be checked';s=r.error}
+ else{
+  const bad=r.claims.filter(c=>!c.ok).length,n=r.claims.length;
+  h=!n?'No claims to check':bad?bad+' of '+n+(n>1?' claims have':' claim has')+' no source':n===2?'Both claims have a source':n>1?'All '+n+' claims have a source':'The claim has a source';
+  if(bad===1&&n>1)h='1 of '+n+' claims has no source';
+  const live=engine==='live'?`Checked by Dokis ${r.version} in ${r.ms<10?r.ms.toFixed(1):Math.round(r.ms)} ms, in your browser.`:engine==='failed'?`Saved result from Dokis ${r.version}. The live checker could not load.`:`Saved result from Dokis ${r.version}. Loading the live checker.`;
+  s=(!n?'Write an answer that states a fact. ':r.trust?'The answer passes. ':'The answer fails. ')+live;
+  list.replaceChildren(...r.claims.map(c=>{const li=el('li',c.ok?'ok':'no');
+   li.append(el('b','',c.text),el('small','',c.ok?`${pct(c.score)} word match with ${host(S.sources[c.source]?.url)}`:`No source backs this (best word match ${pct(c.score)})`),el('span','port'));return li}),
+   ...r.skipped.map(k=>{const li=el('li','skip');li.append(el('b','',k.text),el('small','','Not checked: '+(REASONS[k.reason]||k.reason.replaceAll('_',' '))));return li}));
+  document.querySelectorAll('.src').forEach((d,i)=>d.classList.toggle('off',r.blocked.includes(i)))}
+ $('head').textContent=h;$('sub').textContent=s;code();draw()}
+function draw(){
+ const svg=$('threads'),b=$('bench').getBoundingClientRect(),key=JSON.stringify(R?.claims?.map(c=>[c.text,c.source]));
+ const fresh=key!==seen;seen=key;svg.replaceChildren();if(!R?.claims||getComputedStyle(svg).display==='none')return;
+ const mid=e=>{const r=e.getBoundingClientRect();return[r.left+r.width/2-b.left,r.top+r.height/2-b.top]};
+ const line=(d,c)=>{const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',d);p.setAttribute('pathLength',1);p.setAttribute('class',c+(fresh?' new':''));svg.append(p)};
+ const rows=$('claims').children,src=document.querySelectorAll('.src');
+ R.claims.forEach((c,i)=>{const[x,y]=mid(rows[i].querySelector('.port')),g=src[c.source];
+  if(c.ok&&g){const[X,Y]=mid(g.querySelector('.port')),k=(X-x)*.5;line(`M${x+7} ${y}C${x+k} ${y} ${X-k} ${Y} ${X-7} ${Y}`,'')}
+  else{const w=34;line(`M${x+7} ${y}c${w*.5} 0 ${w*.85} 2 ${w} 16`,'cut');for(const t of['-6 9','1 11','8 7'])line(`M${x+w+7} ${y+16}l${t}`,'cut')}})}
+const q=s=>JSON.stringify(s).replace(/[\u007f-\uffff]/g,c=>c);
+function code(){$('code').textContent=`# pip install dokis==0.5.0
+import dokis
+
+chunks = [
+${S.sources.filter(s=>s.text.trim()).map(s=>`    dokis.Chunk(
+        source_url=${q(s.url)},
+        content=${q(s.text)},
+    ),`).join('\n')}
+]
+answer = ${q(S.answer)}
+
+config = dokis.Config(
+    claim_threshold=${S.threshold},
+    min_citation_rate=${S.rate},${S.domains.length?`\n    allowed_domains=${q(S.domains)},`:''}
+)
+result = dokis.audit("", chunks, answer, config=config)
+
+print("Passed:", result.trust_passed)
+for claim in result.claims:
+    print(claim.supported, claim.text, claim.source_url)`}
+$('answer').oninput=e=>{S.answer=e.target.value;grow(e.target);edited()};
+$('thr').oninput=e=>{S.threshold=+e.target.value;$('thrv').textContent=pct(S.threshold);edited()};
+$('rate').oninput=e=>{S.rate=+e.target.value;$('ratev').textContent=pct(S.rate);edited()};
+$('dom').oninput=e=>{S.domains=e.target.value.split(/[\s,]+/).filter(Boolean);edited()};
+$('add').onclick=()=>{S.sources.push({url:'',text:''});cards();edited();$('url'+(S.sources.length-1)).focus()};
+$('copy').onclick=async()=>{let t='Copied';try{await navigator.clipboard.writeText($('code').textContent)}catch{getSelection().selectAllChildren($('code'));t='Selected, press copy'}$('copy').textContent=t;setTimeout(()=>$('copy').textContent='Copy code',1800)};
+const ro=new ResizeObserver(()=>draw());ro.observe($('bench'));ro.observe($('claims'));document.fonts?.ready.then(()=>draw());
+addEventListener('hashchange',()=>load(location.hash.slice(1)));
+async function boot(){
+ const base='https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
+ try{
+  const files=await(await fetch('engine.json')).json();
+  const{loadPyodide}=await import(base+'pyodide.mjs');
+  const p=await loadPyodide({indexURL:base});await p.loadPackage(['numpy','pydantic'],{messageCallback(){}});
+  for(const[n,t]of Object.entries(files)){const f='/app/'+n;p.FS.mkdirTree(f.slice(0,f.lastIndexOf('/')));p.FS.writeFile(f,t)}
+  p.runPython("import sys; sys.path.insert(0, '/app'); import bridge");
+  const run=p.globals.get('bridge')||p.pyimport('bridge');py=x=>run.run(x);engine='live';check();
+ }catch(e){engine='failed';console.error(e);show()}}
+function start(d){load(location.hash.slice(1));if(d?.S){S=d.S;R=d.R;fill();show()}setTimeout(boot,60)}
+const hot=window.claude?.hot;hot?.snapshot(()=>S.id==='edited'?{S,R}:{});
+hot?.ready?hot.ready(start):start();
+}
+</script></body></html>
