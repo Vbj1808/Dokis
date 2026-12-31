@@ -16,6 +16,8 @@
 
 **[Try the live demo](https://vbj1808.github.io/Dokis/)**: paste an AI answer and its sources, and see which claims have no source. Runs in your browser.
 
+[![Dokis demo: threads link each claim to its source, and an unsupported claim has a cut thread](https://raw.githubusercontent.com/Vbj1808/dokis/main/docs/og.png)](https://vbj1808.github.io/Dokis/)
+
 ## The problem
 
 Every RAG pipeline has the same failure mode. The LLM takes five retrieved chunks, ignores three of them, and generates a response that cites facts from nowhere. Your retriever did its job. Your prompt did its job. The output still contains unsourced claims and you have no way to know until a user catches it.
@@ -419,7 +421,26 @@ BM25 is **23× faster** per audit call. The BM25 index is cached per ordered chu
 |---|---|
 | ~42 MB (pydantic + numpy + bm25s) | ~135 MB (+ model weights) |
 
-### Accuracy (5 grounded + 5 ungrounded claims)
+### Accuracy on RAGTruth
+
+Default settings, on question answering and summarization responses:
+
+| Task | Hallucinated answers caught | Good answers wrongly failed |
+|---|---|---|
+| Question answering | 78% | 36% |
+| Summarization | 59% | 32% |
+| Both | 69% | 34% |
+
+Measured on half of the [RAGTruth](https://github.com/ParticleMedia/RAGTruth)
+**train** split. The default threshold was chosen on the other half. Results on
+the official test split are not reported yet, so do not compare these numbers
+with published test results. Reproduce them with
+`python benchmarks/run_ragtruth.py path/to/RAGTruth/dataset`.
+
+Dokis is a free first-pass check. It misses about 3 in 10 hallucinated answers
+and flags about 1 in 3 good ones, so review what it flags before blocking.
+
+### Hand-written check (5 grounded + 5 ungrounded claims)
 
 | Matcher | Grounded detected | Ungrounded rejected |
 |---|---|---|

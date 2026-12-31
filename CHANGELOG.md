@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-31
+
+### Fixed
+
+- **Wrong amounts passing BM25 checks** - a price, percentage or duration is
+  now rejected when the closest source sentence gives a different one. For
+  example, "The Pro plan costs $5" no longer passes because another sentence
+  mentions $5.
+- **Spelled-out numbers** - "two" to "twelve" are now checked like digits.
+
+### Added
+
+- `benchmarks/run_ragtruth.py` and measured RAGTruth results in the README.
+
 ## [0.5.0] - 2026-12-30
 
 > **Upgrade note:** BM25 confidence values and pass/fail results can differ
@@ -435,6 +449,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   internals with `unittest.mock` have been migrated to `pytest`'s `monkeypatch`
   fixture for consistency with the rest of the test suite.
 
+[0.5.1]: https://github.com/Vbj1808/dokis/releases/tag/v0.5.1
 [0.5.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.3.0

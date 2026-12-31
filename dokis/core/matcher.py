@@ -54,6 +54,31 @@ _MAX_BM25_CACHE_SIZE: int = int(os.environ.get("DOKIS_MAX_BM25_CACHE_SIZE", "32"
 _WORD = re.compile(r"\b[A-Za-z][A-Za-z0-9_-]*\b")
 _LOWER_WORD = re.compile(r"\b[a-z]+(?:'[a-z]+)?\b")
 _NUMBER = re.compile(r"(?<![\w.])\d+(?:,\d{3})*(?:\.\d+)?%?(?!\w)")
+# "one" is left out because it is usually a pronoun, not a quantity.
+_NUMBER_WORDS = {
+    "two": "2",
+    "three": "3",
+    "four": "4",
+    "five": "5",
+    "six": "6",
+    "seven": "7",
+    "eight": "8",
+    "nine": "9",
+    "ten": "10",
+    "eleven": "11",
+    "twelve": "12",
+}
+_NUMBER_WORD = re.compile(rf"\b(?:{'|'.join(_NUMBER_WORDS)})\b", re.IGNORECASE)
+_DECIMAL = r"(\d+(?:,\d{3})*(?:\.\d+)?)"
+# Amounts are compared only with amounts of the same kind.
+_AMOUNT_PATTERNS = (
+    re.compile(rf"([$€£])\s?{_DECIMAL}"),
+    re.compile(rf"{_DECIMAL}\s?(%|percent\b)", re.IGNORECASE),
+    re.compile(rf"{_DECIMAL}[\s-](minute|hour|day|week|month|year)s?\b", re.IGNORECASE),
+)
+# Share of the claim's other words the closest sentence must cover before a
+# different amount in it counts as a contradiction.
+_AMOUNT_MIN_COVERAGE = 0.7
 _NEGATION_WORDS = {
     "cannot",
     "never",
@@ -342,7 +367,29 @@ def _normalise_number(token: str) -> str:
 
 
 def _numbers(text: str) -> set[str]:
-    return {_normalise_number(match.group(0)) for match in _NUMBER.finditer(text)}
+    numbers = {_normalise_number(match.group(0)) for match in _NUMBER.finditer(text)}
+    words = {_NUMBER_WORDS[word.lower()] for word in _NUMBER_WORD.findall(text)}
+    return numbers | words
+
+
+def _amounts(pattern: re.Pattern[str], text: str) -> set[tuple[str, ...]]:
+    return {
+        tuple(
+            _normalise_number(part) if part[0].isdigit() else part.lower()
+            for part in match.groups()
+        )
+        for match in pattern.finditer(text)
+    }
+
+
+def _has_amount_conflict(claim_text: str, sentence: str) -> bool:
+    """Return whether the sentence gives a different amount of the same kind."""
+    for pattern in _AMOUNT_PATTERNS:
+        claimed = _amounts(pattern, claim_text)
+        stated = _amounts(pattern, sentence)
+        if claimed and stated and claimed - stated:
+            return True
+    return False
 
 
 def _capitalised_names(text: str) -> set[str]:
@@ -405,9 +452,12 @@ def _has_lexical_contradiction(
     """Detect shallow number/name mismatches and negation disagreement.
 
     Numbers and names are looked up across every supplied chunk, because one
-    claim often combines facts from several chunks. Negation is compared only
-    when the closest chunk sentence covers nearly all of the claim; on looser
-    matches a polarity difference usually comes from an unrelated clause.
+    claim often combines facts from several chunks. A price, percentage or
+    duration must also not differ from one of the same kind in the closest
+    sentence, so "$5" is rejected when that sentence says "$49". Negation is
+    compared only when the closest chunk sentence covers nearly all of the
+    claim; on looser matches a polarity difference usually comes from an
+    unrelated clause.
 
     This is a conservative lexical guard, not an entailment model. It does not
     attempt synonym or antonym detection.
@@ -415,6 +465,23 @@ def _has_lexical_contradiction(
     if _numbers(claim_text) - corpus_numbers:
         return True
     if _capitalised_names(claim_text) - corpus_words:
+        return True
+
+    # Numbers are left out here so that a wrong amount cannot pull the claim
+    # towards an unrelated sentence that happens to contain it.
+    worded_terms = {term for term in _content_terms(claim_text) if not term.isdigit()}
+    amount_sentence = _closest_chunk_sentence(
+        worded_terms, chunk_text, document_frequencies, corpus_size
+    )
+    amount_coverage = _coverage_confidence(
+        " ".join(sorted(worded_terms)),
+        amount_sentence,
+        document_frequencies,
+        corpus_size,
+    )
+    if amount_coverage >= _AMOUNT_MIN_COVERAGE and _has_amount_conflict(
+        claim_text, amount_sentence
+    ):
         return True
 
     closest_sentence = _closest_chunk_sentence(

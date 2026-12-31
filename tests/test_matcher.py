@@ -691,3 +691,57 @@ def test_bm25_negation_in_loosely_related_sentence_is_not_a_contradiction() -> N
     )
     claim = "The bridge opened to buses in May."
     assert ClaimMatcher(Config()).match([claim], [chunk])[0].supported
+
+def _pricing_chunks() -> list[Chunk]:
+    return [
+        Chunk(
+            content=(
+                "The Pro plan costs $49 per month. "
+                "Each extra seat costs $5 per month."
+            ),
+            source_url="https://pricing.example",
+        ),
+        Chunk(
+            content="Customers may request a refund within 30 days of delivery.",
+            source_url="https://refunds.example",
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "The Pro plan costs $5 per month.",
+        "Customers may request a refund within 14 days of delivery.",
+        "Refunds are processed in two business days.",
+    ],
+)
+def test_bm25_wrong_amount_is_unsupported(claim: str) -> None:
+    result = ClaimMatcher(Config()).match([claim], _pricing_chunks())[0]
+    assert not result.supported
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "The Pro plan costs $49 per month.",
+        "Extra seats cost $5 per month.",
+        "Customers may request a refund within 30 days of delivery.",
+    ],
+)
+def test_bm25_correct_amount_is_supported(claim: str) -> None:
+    result = ClaimMatcher(Config()).match([claim], _pricing_chunks())[0]
+    assert result.supported
+
+
+@pytest.mark.xfail(strict=True, reason="Mixing up two subjects needs entailment")
+def test_bm25_fact_about_another_subject_is_unsupported() -> None:
+    chunk = Chunk(
+        content=(
+            "Enterprise customers get 24/7 phone support. "
+            "Premium customers get email support."
+        ),
+        source_url="https://support.example",
+    )
+    claim = "Premium customers get 24/7 phone support."
+    assert not ClaimMatcher(Config()).match([claim], [chunk])[0].supported

@@ -397,7 +397,9 @@ def match(self, claims: list[str], chunks: list[Chunk]) -> list[Claim]
   `DOKIS_MIN_BM25_RAW_SCORE` env var), confidence is the IDF-weighted share of
   unique stemmed, non-stopword claim terms present in that chunk. Non-positive
   scores, or scores below a configured positive floor: `confidence=0.0`,
-  `supported=False`. Claim numbers or capitalised names missing from every
+  `supported=False`. A price, percentage or duration that differs from one of
+  the same kind in the closest sentence is also unsupported. Claim numbers or
+  capitalised names missing from every
   supplied chunk make the claim unsupported. Negation disagreement with the
   closest chunk sentence makes it unsupported only when that sentence covers
   at least 0.8 of the claim. The BM25 index is cached per ordered
