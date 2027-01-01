@@ -13,7 +13,7 @@ import numpy as np
 import numpy.typing as npt
 
 from dokis.config import Config
-from dokis.models import Chunk, Claim
+from dokis.models import Chunk, Claim, Rejection, RejectionCode
 
 try:
     import bm25s
@@ -138,6 +138,12 @@ def _unsupported_claim(text: str) -> Claim:
         confidence=0.0,
         source_chunk=None,
         source_url=None,
+        rejections=[
+            Rejection(
+                code=RejectionCode.NO_EVIDENCE,
+                message="No usable sources were available to check this claim.",
+            )
+        ],
     )
 
 
@@ -372,34 +378,151 @@ def _numbers(text: str) -> set[str]:
     return numbers | words
 
 
+def _amount_key(match: re.Match[str]) -> tuple[str, ...]:
+    return tuple(
+        _normalise_number(part) if part[0].isdigit() else part.lower()
+        for part in match.groups()
+    )
+
+
+def _amount_matches(
+    pattern: re.Pattern[str], text: str
+) -> list[tuple[tuple[str, ...], str]]:
+    """Return normalised amount keys with their exact written forms."""
+    return [(_amount_key(match), match.group(0)) for match in pattern.finditer(text)]
+
+
 def _amounts(pattern: re.Pattern[str], text: str) -> set[tuple[str, ...]]:
-    return {
-        tuple(
-            _normalise_number(part) if part[0].isdigit() else part.lower()
-            for part in match.groups()
+    return {key for key, _written in _amount_matches(pattern, text)}
+
+
+def _unique_written(values: list[str]) -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if value not in seen:
+            seen.add(value)
+            result.append(value)
+    return result
+
+
+def _amount_conflict_values(
+    claim_text: str, sentence: str
+) -> tuple[list[str], list[str]]:
+    """Return exact written amounts involved in a same-kind conflict."""
+    claim_values: list[str] = []
+    source_values: list[str] = []
+    for pattern in _AMOUNT_PATTERNS:
+        claimed_matches = _amount_matches(pattern, claim_text)
+        stated_matches = _amount_matches(pattern, sentence)
+        claimed = {key for key, _written in claimed_matches}
+        stated = {key for key, _written in stated_matches}
+        missing = claimed - stated
+        if not (claimed and stated and missing):
+            continue
+        claim_values.extend(
+            written for key, written in claimed_matches if key in missing
         )
-        for match in pattern.finditer(text)
-    }
+        source_values.extend(written for _key, written in stated_matches)
+    return _unique_written(claim_values), _unique_written(source_values)
 
 
 def _has_amount_conflict(claim_text: str, sentence: str) -> bool:
     """Return whether the sentence gives a different amount of the same kind."""
-    for pattern in _AMOUNT_PATTERNS:
-        claimed = _amounts(pattern, claim_text)
-        stated = _amounts(pattern, sentence)
-        if claimed and stated and claimed - stated:
-            return True
-    return False
+    claim_values, _source_values = _amount_conflict_values(claim_text, sentence)
+    return bool(claim_values)
+
+
+def _number_tokens(text: str) -> list[tuple[str, str]]:
+    """Return ``(normalised, exactly-written)`` number tokens in text order."""
+    matches: list[tuple[int, str, str]] = []
+    for match in _NUMBER.finditer(text):
+        written = match.group(0)
+        matches.append((match.start(), _normalise_number(written), written))
+    for match in _NUMBER_WORD.finditer(text):
+        written = match.group(0)
+        matches.append((match.start(), _NUMBER_WORDS[written.lower()], written))
+    matches.sort(key=lambda item: item[0])
+
+    result: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for _start, normalised, written in matches:
+        if normalised not in seen:
+            seen.add(normalised)
+            result.append((normalised, written))
+    return result
+
+
+def _capitalised_name_tokens(text: str) -> list[tuple[str, str]]:
+    """Return ``(normalised, exactly-written)`` capitalised names in order."""
+    result: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    words = list(_WORD.finditer(text))
+    for index, match in enumerate(words):
+        written = match.group(0)
+        if index == 0 or len(written) <= 1 or not written[0].isupper():
+            continue
+        normalised = written.lower()
+        if normalised not in seen:
+            seen.add(normalised)
+            result.append((normalised, written))
+    return result
 
 
 def _capitalised_names(text: str) -> set[str]:
     """Return capitalised names after the first word, case-normalised."""
-    words = _WORD.findall(text)
-    return {
-        word.lower()
-        for index, word in enumerate(words)
-        if index > 0 and len(word) > 1 and word[0].isupper()
-    }
+    return {normalised for normalised, _written in _capitalised_name_tokens(text)}
+
+
+def _content_word_tokens(text: str) -> list[tuple[str, str]]:
+    """Return ``(stem, exactly-written)`` non-stopword content tokens."""
+    result: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for match in re.finditer(r"(?u)\b\w\w+\b", text):
+        written = match.group(0)
+        lower = written.lower()
+        if lower in _STOPWORDS:
+            continue
+        stem = _light_stem(lower)
+        if stem and stem not in seen:
+            seen.add(stem)
+            result.append((stem, written))
+    return result
+
+
+def _missing_content_words(claim_text: str, chunk_text: str) -> list[str]:
+    """Return exact written claim content words absent from chunk_text."""
+    chunk_terms = _content_terms(chunk_text)
+    return [
+        written
+        for stem, written in _content_word_tokens(claim_text)
+        if stem not in chunk_terms
+    ]
+
+
+def _format_value_list(values: list[str]) -> str:
+    if len(values) == 1:
+        return values[0]
+    if len(values) == 2:
+        return f"{values[0]} and {values[1]}"
+    return f"{', '.join(values[:-1])}, and {values[-1]}"
+
+
+def _negation_tokens(text: str) -> list[str]:
+    """Return exactly-written negation words and contractions in text order."""
+    result: list[str] = []
+    seen: set[str] = set()
+    for match in re.finditer(r"\b[A-Za-z]+(?:['’][A-Za-z]+)?\b", text):
+        written = match.group(0)
+        normalised = written.lower().replace("’", "'")
+        is_negation = normalised in (_NEGATION_WORDS | _NEGATION_CONTRACTIONS)
+        is_negation = is_negation or bool(
+            re.fullmatch(r"[a-z]+n['’]t", normalised)
+        )
+        if is_negation and normalised not in seen:
+            seen.add(normalised)
+            result.append(written)
+    return result
 
 
 def _chunk_words(text: str) -> set[str]:
@@ -441,31 +564,64 @@ def _is_negated(text: str) -> bool:
     return bool(re.search(r"\b\w+n['’]t\b", lower))
 
 
-def _has_lexical_contradiction(
+def _lexical_contradiction_rejections(
     claim_text: str,
     chunk_text: str,
     corpus_numbers: set[str],
     corpus_words: set[str],
     document_frequencies: Counter[str],
     corpus_size: int,
-) -> bool:
-    """Detect shallow number/name mismatches and negation disagreement.
+) -> list[Rejection]:
+    """Explain every applicable shallow lexical contradiction.
 
-    Numbers and names are looked up across every supplied chunk, because one
-    claim often combines facts from several chunks. A price, percentage or
-    duration must also not differ from one of the same kind in the closest
-    sentence, so "$5" is rejected when that sentence says "$49". Negation is
-    compared only when the closest chunk sentence covers nearly all of the
-    claim; on looser matches a polarity difference usually comes from an
-    unrelated clause.
+    The checks and thresholds are identical to the previous boolean guard:
+    numbers and names are looked up across every supplied chunk, amounts are
+    compared within the closest sentence for non-number terms, and negation is
+    compared only when the closest sentence covers nearly all of the claim.
+    This function only adds explanations; it does not change any decision.
 
-    This is a conservative lexical guard, not an entailment model. It does not
-    attempt synonym or antonym detection.
+    This remains a conservative lexical guard, not an entailment model. It does
+    not attempt synonym or antonym detection.
     """
-    if _numbers(claim_text) - corpus_numbers:
-        return True
-    if _capitalised_names(claim_text) - corpus_words:
-        return True
+    rejections: list[Rejection] = []
+
+    missing_numbers = [
+        written
+        for normalised, written in _number_tokens(claim_text)
+        if normalised not in corpus_numbers
+    ]
+    if missing_numbers:
+        values = _format_value_list(missing_numbers)
+        if len(missing_numbers) == 1:
+            message = f"The claim says {values}, but no source contains that number."
+        else:
+            message = f"The claim says {values}, but no source contains those numbers."
+        rejections.append(
+            Rejection(
+                code=RejectionCode.NUMBER_MISSING,
+                claim_values=missing_numbers,
+                message=message,
+            )
+        )
+
+    missing_names = [
+        written
+        for normalised, written in _capitalised_name_tokens(claim_text)
+        if normalised not in corpus_words
+    ]
+    if missing_names:
+        values = _format_value_list(missing_names)
+        if len(missing_names) == 1:
+            message = f"The claim says {values}, but no source contains that name."
+        else:
+            message = f"The claim says {values}, but no source contains those names."
+        rejections.append(
+            Rejection(
+                code=RejectionCode.NAME_MISSING,
+                claim_values=missing_names,
+                message=message,
+            )
+        )
 
     # Numbers are left out here so that a wrong amount cannot pull the claim
     # towards an unrelated sentence that happens to contain it.
@@ -482,7 +638,21 @@ def _has_lexical_contradiction(
     if amount_coverage >= _AMOUNT_MIN_COVERAGE and _has_amount_conflict(
         claim_text, amount_sentence
     ):
-        return True
+        claim_amounts, source_amounts = _amount_conflict_values(
+            claim_text, amount_sentence
+        )
+        rejections.append(
+            Rejection(
+                code=RejectionCode.AMOUNT_CONFLICT,
+                claim_values=claim_amounts,
+                source_values=source_amounts,
+                message=(
+                    f"The claim says {_format_value_list(claim_amounts)}, but the "
+                    "closest source sentence says "
+                    f"{_format_value_list(source_amounts)}."
+                ),
+            )
+        )
 
     closest_sentence = _closest_chunk_sentence(
         _content_terms(claim_text),
@@ -490,12 +660,31 @@ def _has_lexical_contradiction(
         document_frequencies,
         corpus_size,
     )
-    if _is_negated(claim_text) == _is_negated(closest_sentence):
-        return False
-    sentence_coverage = _coverage_confidence(
-        claim_text, closest_sentence, document_frequencies, corpus_size
-    )
-    return sentence_coverage >= _NEGATION_MIN_COVERAGE
+    claim_negated = _is_negated(claim_text)
+    sentence_negated = _is_negated(closest_sentence)
+    if claim_negated != sentence_negated:
+        sentence_coverage = _coverage_confidence(
+            claim_text, closest_sentence, document_frequencies, corpus_size
+        )
+        if sentence_coverage >= _NEGATION_MIN_COVERAGE:
+            if claim_negated:
+                message = (
+                    "The claim is negated, but the closest source sentence is not."
+                )
+            else:
+                message = (
+                    "The claim is not negated, but the closest source sentence is."
+                )
+            rejections.append(
+                Rejection(
+                    code=RejectionCode.NEGATION_MISMATCH,
+                    claim_values=_negation_tokens(claim_text),
+                    source_values=_negation_tokens(closest_sentence),
+                    message=message,
+                )
+            )
+
+    return rejections
 
 
 class ClaimMatcher:
@@ -686,6 +875,15 @@ class ClaimMatcher:
             if max_score <= 0.0 or max_score < _MIN_BM25_RAW_SCORE:
                 # No positive lexical match, or a score below the optional raw
                 # floor. Treat as unsupported regardless of claim_threshold.
+                if max_score <= 0.0:
+                    message = (
+                        "The claim has no words in common with any source."
+                    )
+                else:
+                    message = (
+                        "The strongest lexical match is below the configured minimum "
+                        "raw BM25 score."
+                    )
                 result.append(
                     Claim(
                         text=claim_text,
@@ -693,6 +891,12 @@ class ClaimMatcher:
                         confidence=0.0,
                         source_chunk=None,
                         source_url=None,
+                        rejections=[
+                            Rejection(
+                                code=RejectionCode.NO_OVERLAP,
+                                message=message,
+                            )
+                        ],
                     )
                 )
                 continue
@@ -706,7 +910,7 @@ class ClaimMatcher:
                 document_frequencies,
                 len(chunks),
             )
-            contradicted = _has_lexical_contradiction(
+            contradiction_rejections = _lexical_contradiction_rejections(
                 claim_text,
                 candidate_chunk.content,
                 corpus_numbers,
@@ -714,7 +918,44 @@ class ClaimMatcher:
                 document_frequencies,
                 len(chunks),
             )
-            supported = coverage >= threshold and not contradicted
+
+            rejections: list[Rejection] = []
+            if coverage < threshold:
+                rejections.append(
+                    Rejection(
+                        code=RejectionCode.LOW_COVERAGE,
+                        claim_values=_missing_content_words(
+                            claim_text, candidate_chunk.content
+                        ),
+                        message=(
+                            "The claim's weighted content-word coverage is "
+                            f"{coverage:.2f}, below the threshold of {threshold:.2f}."
+                        ),
+                    )
+                )
+            rejections.extend(contradiction_rejections)
+
+            closest_sentence = _closest_chunk_sentence(
+                _content_terms(claim_text),
+                candidate_chunk.content,
+                document_frequencies,
+                len(chunks),
+            )
+            if any(
+                rejection.code is RejectionCode.AMOUNT_CONFLICT
+                for rejection in contradiction_rejections
+            ):
+                worded_terms = {
+                    term for term in _content_terms(claim_text) if not term.isdigit()
+                }
+                closest_sentence = _closest_chunk_sentence(
+                    worded_terms,
+                    candidate_chunk.content,
+                    document_frequencies,
+                    len(chunks),
+                )
+
+            supported = coverage >= threshold and not contradiction_rejections
             best_chunk = candidate_chunk if supported else None
             result.append(
                 Claim(
@@ -723,6 +964,9 @@ class ClaimMatcher:
                     confidence=coverage,
                     source_chunk=best_chunk,
                     source_url=best_chunk.source_url if best_chunk else None,
+                    rejections=rejections,
+                    closest_sentence=closest_sentence,
+                    closest_source_url=candidate_chunk.source_url,
                 )
             )
 
@@ -759,6 +1003,19 @@ class ClaimMatcher:
             best_score = float(sim_matrix[i, best_idx])
             supported = best_score >= threshold
             best_chunk = chunks[best_idx] if supported else None
+            rejections = (
+                []
+                if supported
+                else [
+                    Rejection(
+                        code=RejectionCode.LOW_SIMILARITY,
+                        message=(
+                            "The closest source similarity is "
+                            f"{best_score:.2f}, below the threshold of {threshold:.2f}."
+                        ),
+                    )
+                ]
+            )
             result.append(
                 Claim(
                     text=text,
@@ -766,6 +1023,8 @@ class ClaimMatcher:
                     confidence=best_score,
                     source_chunk=best_chunk,
                     source_url=best_chunk.source_url if best_chunk else None,
+                    rejections=rejections,
+                    closest_source_url=chunks[best_idx].source_url,
                 )
             )
         return result

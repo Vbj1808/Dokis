@@ -340,9 +340,17 @@ claim.supported          # bool
 claim.confidence         # float - always set, even when False
 claim.source_url         # str | None
 claim.source_chunk       # Chunk | None
+claim.rejections         # list[Rejection] - empty when supported
+claim.closest_sentence   # str | None - diagnostic closest source sentence
+claim.closest_source_url # str | None - diagnostic only; not a citation when rejected
 claim.freshness_status   # "fresh" | "stale" | "unknown" | "not_applicable"
 claim.source_date        # date | None
 claim.source_age_days    # int | None
+
+rejection.code           # RejectionCode - machine-readable reason
+rejection.claim_values   # list[str] - exact values as written in the claim
+rejection.source_values  # list[str] - exact values as written in the source
+rejection.message        # str - one plain explanation sentence
 
 skipped.sentence         # str
 skipped.reason           # machine-readable str (for example "question" or "meta_text")
@@ -360,6 +368,48 @@ verdict.note             # str | None
 
 record = result.model_dump_json()  # fully JSON-serialisable trust report
 ```
+
+### Why was this claim rejected?
+
+Every rejected claim explains all applicable reasons. Values are reported as
+written in the original text, not stemmed or normalised. For example, auditing
+`"The Pro plan costs $5 per month."` against
+`"The Pro plan costs $49 per month. Each extra seat costs $5 per month."`
+produces this real trust-report excerpt:
+
+```text
+[UNSUPPORTED] The Pro plan costs $5 per month.
+  confidence: 1.00
+  source: -
+  rejection: The claim says $5, but the closest source sentence says $49.
+  closest: The Pro plan costs $49 per month.
+```
+
+The structured fields are also available in Python and JSON:
+
+```python
+claim = result.claims[0]
+print(claim.rejections[0].code)           # RejectionCode.AMOUNT_CONFLICT
+print(claim.rejections[0].claim_values)   # ["$5"]
+print(claim.rejections[0].source_values)  # ["$49"]
+print(claim.closest_sentence)             # "The Pro plan costs $49 per month."
+print(claim.source_url)                   # None - rejected claims are not cited
+```
+
+`closest_source_url` identifies where the diagnostic sentence came from. On a
+rejected claim it is **not** a citation and must not be displayed as supporting
+evidence; `source_url` remains `None`.
+
+| Code | Meaning |
+|---|---|
+| `no_evidence` | There were no usable sources to check against. |
+| `no_overlap` | No words in the claim overlap any source. |
+| `low_coverage` | BM25 weighted claim-term coverage is below `claim_threshold`. |
+| `number_missing` | A number in the claim appears in no source. |
+| `name_missing` | A capitalised name in the claim appears in no source. |
+| `amount_conflict` | The closest sentence gives a different amount of the same kind. |
+| `negation_mismatch` | Only one of the claim and closest sentence is negated. |
+| `low_similarity` | Semantic cosine similarity is below `claim_threshold`. |
 
 ### Verification outcomes
 

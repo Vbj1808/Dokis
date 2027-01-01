@@ -71,6 +71,53 @@ class Chunk(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class RejectionCode(str, Enum):
+    """Machine-readable reason a claim was rejected.
+
+    - ``NO_EVIDENCE``: there were no usable sources to check against.
+    - ``NO_OVERLAP``: the claim has no words in common with any source.
+    - ``LOW_COVERAGE``: BM25 claim-term coverage is below ``claim_threshold``.
+    - ``NUMBER_MISSING``: a number in the claim appears in no source.
+    - ``NAME_MISSING``: a capitalised name in the claim appears in no source.
+    - ``AMOUNT_CONFLICT``: the closest sentence gives a different amount of
+      the same kind (money, percentage, or duration).
+    - ``NEGATION_MISMATCH``: only one of the claim and closest sentence is
+      negated.
+    - ``LOW_SIMILARITY``: semantic cosine similarity is below
+      ``claim_threshold``. This code is used only by the semantic matcher.
+    """
+
+    NO_EVIDENCE = "no_evidence"
+    NO_OVERLAP = "no_overlap"
+    LOW_COVERAGE = "low_coverage"
+    NUMBER_MISSING = "number_missing"
+    NAME_MISSING = "name_missing"
+    AMOUNT_CONFLICT = "amount_conflict"
+    NEGATION_MISMATCH = "negation_mismatch"
+    LOW_SIMILARITY = "low_similarity"
+
+
+class Rejection(BaseModel):
+    """A human- and machine-readable explanation for one rejection reason.
+
+    Values are reported exactly as written in the original text, not in
+    normalised or stemmed form. A claim can have several rejections when more
+    than one independent check fails.
+
+    Args:
+        code: Machine-readable rejection reason.
+        claim_values: Values found in the claim that are relevant to ``code``.
+        source_values: Corresponding values found in the source or closest
+            sentence. Empty when there is no meaningful source counterpart.
+        message: One plain sentence suitable for terminal or JSON display.
+    """
+
+    code: RejectionCode
+    claim_values: list[str] = Field(default_factory=list)
+    source_values: list[str] = Field(default_factory=list)
+    message: str
+
+
 class Claim(BaseModel):
     """An atomic claim extracted from an LLM response, with its provenance.
 
@@ -93,6 +140,16 @@ class Claim(BaseModel):
         source_date: Parsed publication/update date derived from chunk
             metadata when freshness policy is active.
         source_age_days: Source age in days when derivable.
+        rejections: Explanations for every applicable rejection reason. Empty
+            when ``supported`` is ``True``.
+        closest_sentence: The source sentence with the strongest lexical
+            overlap used by the BM25 contradiction checks, when available.
+            Filled for supported claims as well as rejected claims on the BM25
+            path. Always ``None`` on the semantic path.
+        closest_source_url: URL of the chunk containing ``closest_sentence``
+            (or the best semantic chunk). On a rejected claim this is *not* a
+            citation and must not be presented as evidence supporting the
+            claim: ``source_url`` remains ``None`` for rejected claims.
     """
 
     text: str
@@ -100,6 +157,9 @@ class Claim(BaseModel):
     confidence: float
     source_chunk: Chunk | None
     source_url: str | None
+    rejections: list[Rejection] = Field(default_factory=list)
+    closest_sentence: str | None = None
+    closest_source_url: str | None = None
     freshness_status: Literal["fresh", "stale", "unknown", "not_applicable"] = (
         "not_applicable"
     )

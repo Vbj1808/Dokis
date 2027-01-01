@@ -34,6 +34,8 @@ result = dokis.audit(query, chunks, response)
 # result.passed         - bool
 # result.violations     - list of unsupported claims
 # result.provenance_map - dict[claim_text, source_url]
+# claim.rejections      - structured Rejection objects explaining rejection
+# claim.closest_sentence / claim.closest_source_url - diagnostic context
 
 ## LangChain drop-in
 
@@ -47,6 +49,11 @@ retriever = ProvenanceRetriever(base_retriever=your_retriever, config=config)
 - BM25 default matcher: ~0 ms cold start, 0.96 ms per audit call
 - Semantic matcher: cosine similarity via SentenceTransformer (opt-in)
 - ProvenanceResult is fully JSON-serialisable via .model_dump_json()
+- Rejected claims carry machine-readable RejectionCode values: no_evidence,
+  no_overlap, low_coverage, number_missing, name_missing, amount_conflict,
+  negation_mismatch, or semantic-only low_similarity
+- closest_source_url on a rejected claim is diagnostic context, not a citation;
+  source_url remains None
 
 ## Do not confuse with
 

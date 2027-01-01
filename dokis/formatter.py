@@ -241,7 +241,7 @@ def _render_claims(
         lines.append(f"{badge} no claims were extracted from the response")
         return "\n".join(lines)
 
-    for verdict in result.claim_verdicts:
+    for index, verdict in enumerate(result.claim_verdicts):
         badge = _claim_badge(verdict.trust_status, use_color)
         lines.extend(_wrap_lines(f"{badge} {verdict.claim_text}", width))
         lines.append(f"  confidence: {verdict.confidence:.2f}")
@@ -253,6 +253,18 @@ def _render_claims(
         )
         if verdict.note:
             lines.extend(_wrap_lines(f"  note: {verdict.note}", width))
+        claim = result.claims[index] if index < len(result.claims) else None
+        if claim is not None:
+            for rejection in claim.rejections:
+                lines.extend(_wrap_lines(f"  rejection: {rejection.message}", width))
+            if claim.closest_sentence is not None:
+                prefix = "  closest: "
+                sentence = textwrap.shorten(
+                    " ".join(claim.closest_sentence.split()),
+                    width=max(width - len(prefix), 12),
+                    placeholder="…",
+                )
+                lines.append(f"{prefix}{sentence}")
     return "\n".join(lines)
 
 

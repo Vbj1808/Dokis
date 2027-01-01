@@ -422,7 +422,7 @@ class ProvenanceMiddleware:
     def _claim_note(self, claim: Claim, supported: bool) -> str | None:
         """Return a compact claim-level explanation for report output."""
         if not supported:
-            return "No supporting source met the configured threshold."
+            return "No supporting source satisfied the configured matching checks."
         if claim.freshness_status == "stale":
             assert claim.source_age_days is not None
             assert self.config.max_source_age_days is not None

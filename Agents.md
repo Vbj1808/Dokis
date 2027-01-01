@@ -37,7 +37,7 @@ ruff check dokis/ && mypy dokis/ --strict && pytest tests/ -v
 ## Running tests
 
 ```bash
-# Full suite (86 tests)
+# Full suite
 pytest tests/ -v
 
 # Single module with coverage
@@ -56,7 +56,7 @@ ruff format dokis/
 dokis/
 ├── __init__.py         ← entire public API, nothing else exported here
 ├── config.py           ← Config Pydantic model, TOML loading
-├── models.py           ← Chunk, Claim, ProvenanceResult
+├── models.py           ← Chunk, Claim, Rejection, ProvenanceResult
 ├── exceptions.py       ← ComplianceViolation, DomainViolation
 ├── middleware.py       ← ProvenanceMiddleware, pipeline orchestrator
 └── core/
@@ -102,6 +102,8 @@ dokis.audit(query, chunks, response, config=None)  # returns ProvenanceResult
 dokis.Config
 dokis.Chunk
 dokis.Claim
+dokis.Rejection
+dokis.RejectionCode
 dokis.SkippedSentence
 dokis.ProvenanceResult
 dokis.ProvenanceMiddleware
@@ -122,6 +124,22 @@ after any edit to `__init__.py`.
 - Do not make semantic the default.
 - Do not add a new matcher without updating `config.py`, `matcher.py`,
   and adding tests for both the happy path and edge cases.
+
+## Rejection explanations
+
+- Every rejected `Claim` has one or more `Rejection` objects in
+  `claim.rejections`; supported claims always have an empty list.
+- `RejectionCode` values are `no_evidence`, `no_overlap`, `low_coverage`,
+  `number_missing`, `name_missing`, `amount_conflict`, `negation_mismatch`,
+  and semantic-only `low_similarity`.
+- `claim_values` and `source_values` must preserve the exact written text
+  rather than normalised or stemmed forms.
+- `closest_sentence` and `closest_source_url` are diagnostic context. On a
+  rejected claim, `closest_source_url` is not a citation; `source_url` must
+  remain `None`.
+- Explanations must never change matching decisions: `supported`,
+  `confidence`, `source_chunk`, and `source_url` stay exactly as the matcher
+  already decides.
 
 ## claim_threshold
 

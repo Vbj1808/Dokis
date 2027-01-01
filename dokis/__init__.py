@@ -32,6 +32,8 @@ from dokis.models import (
     Claim,
     ClaimVerdict,
     ProvenanceResult,
+    Rejection,
+    RejectionCode,
     SkippedSentence,
     SourceFreshness,
     VerificationReason,
@@ -174,6 +176,8 @@ __all__ = [
     "ClaimVerdict",
     "SourceFreshness",
     "SkippedSentence",
+    "Rejection",
+    "RejectionCode",
     "ProvenanceResult",
     "VerificationStatus",
     "VerificationReason",
@@ -183,4 +187,4 @@ __all__ = [
 ]
 
 # Version
-__version__ = "0.5.1"
+__version__ = "0.6.0"

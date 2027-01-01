@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
+### Added
+
+- **Explainable claim rejections** - every rejected claim now carries
+  `rejections`, a list of structured `Rejection` objects with a machine-readable
+  `RejectionCode`, exact written `claim_values`/`source_values`, and a plain
+  one-sentence message. BM25 reports `low_coverage`, `number_missing`,
+  `name_missing`, `amount_conflict`, and `negation_mismatch` as applicable;
+  `no_evidence` and `no_overlap` cover audits with no usable evidence or no
+  lexical match. The semantic matcher reports `low_similarity`.
+- **Closest-source context** - claims now include `closest_sentence` and
+  `closest_source_url` when a best source is available. On a rejected claim,
+  `closest_source_url` is diagnostic context only, not a citation; `source_url`
+  remains `None`.
+- **CLI rejection details** - the trust report prints each rejection message
+  under its claim and shows the closest sentence shortened to the report width.
+
+### Changed
+
+- **No matching-decision changes** - this release only explains existing
+  decisions. Claim `supported`, `confidence`, `source_chunk`, and `source_url`
+  behavior is unchanged from 0.5.1.
+
 ## [0.5.1] - 2026-12-31
 
 ### Fixed
@@ -449,6 +473,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   internals with `unittest.mock` have been migrated to `pytest`'s `monkeypatch`
   fixture for consistency with the rest of the test suite.
 
+[0.6.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.6.0
 [0.5.1]: https://github.com/Vbj1808/dokis/releases/tag/v0.5.1
 [0.5.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Vbj1808/dokis/releases/tag/v0.4.0

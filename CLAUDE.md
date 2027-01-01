@@ -43,7 +43,7 @@ If a feature request pushes Dokis toward any of the above, decline it.
 git clone https://github.com/Vbj1808/dokis
 cd dokis
 pip install -e ".[dev]"
-pytest tests/ -v          # 86 tests, all should pass
+pytest tests/ -v          # full suite, all should pass
 mypy dokis/ --strict      # zero errors
 ruff check dokis/         # zero warnings
 ```
@@ -67,7 +67,7 @@ dokis/
 │   ├── __init__.py              ← entire public API
 |   ├── cli.py                   ← NEW — argparse CLI, `dokis audit`
 │   ├── config.py                ← Config - TOML and dict ingestion
-│   ├── models.py                ← Pydantic v2: Chunk, Claim, ProvenanceResult
+│   ├── models.py                ← Pydantic v2: Chunk, Claim, Rejection, ProvenanceResult
 │   ├── exceptions.py            ← ComplianceViolation, DomainViolation
 │   ├── middleware.py            ← ProvenanceMiddleware - pipeline orchestrator
 │   ├── core/
@@ -80,15 +80,16 @@ dokis/
 │       └── llamaindex.py        ← ProvenanceQueryEngine
 └── tests/
     ├── conftest.py              ← shared fixtures
-    ├── test_cli.py              ← NEW - 26 tests
-    ├── test_enforcer.py         ← 8 tests
-    ├── test_extractor.py        ← 9 tests
-    ├── test_matcher.py          ← 16 tests
-    ├── test_scorer.py           ← 6 tests
-    ├── test_middleware.py       ← 14 tests
-    ├── test_adapters.py         ← 8 tests
-    ├── test_init.py             ← 7 tests
-    └── test_config.py           ← 2 tests
+    ├── test_cli.py              ← CLI and trust-report tests
+    ├── test_enforcer.py         ← DomainEnforcer tests
+    ├── test_extractor.py        ← ClaimExtractor tests
+    ├── test_matcher.py          ← ClaimMatcher tests
+    ├── test_rejections.py       ← rejection metadata tests
+    ├── test_scorer.py           ← ComplianceScorer tests
+    ├── test_middleware.py       ← middleware integration tests
+    ├── test_adapters.py         ← adapter tests
+    ├── test_init.py             ← public API tests
+    └── test_config.py           ← Config tests
 ```
 
 One class per file inside `core/`. No exceptions.
@@ -159,8 +160,10 @@ The input JSON must be an object with three keys:
 
 ### Output
 
-Prints a human-readable report to stdout. Exit code `0` if compliance passes,
-`1` if it fails or on input error.
+Prints a human-readable report to stdout. For rejected claims, the report
+includes every rejection message and the closest source sentence shortened to
+the terminal report width. Exit code `0` if compliance passes, `1` if it fails
+or on input error.
 
 ### Module: `dokis/cli.py`
 
@@ -188,6 +191,8 @@ dokis.audit(query, chunks, response, config=None)      # returns ProvenanceResul
 dokis.Config
 dokis.Chunk
 dokis.Claim
+dokis.Rejection
+dokis.RejectionCode
 dokis.SkippedSentence
 dokis.ProvenanceResult
 dokis.ProvenanceMiddleware
@@ -306,6 +311,19 @@ class Chunk(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 ```
 
+### `Rejection`
+```python
+class Rejection(BaseModel):
+    code: RejectionCode
+    claim_values: list[str] = []    # exact written claim values
+    source_values: list[str] = []   # exact written source values
+    message: str                    # one plain explanation sentence
+```
+
+`RejectionCode` is a string enum: `no_evidence`, `no_overlap`,
+`low_coverage`, `number_missing`, `name_missing`, `amount_conflict`,
+`negation_mismatch`, and semantic-only `low_similarity`.
+
 ### `Claim`
 ```python
 class Claim(BaseModel):
@@ -314,7 +332,14 @@ class Claim(BaseModel):
     confidence: float         # always populated, even when supported=False
     source_chunk: Chunk | None
     source_url: str | None
+    rejections: list[Rejection] = []       # empty when supported
+    closest_sentence: str | None = None
+    closest_source_url: str | None = None
 ```
+
+`closest_sentence` and `closest_source_url` are diagnostic context. On a
+rejected claim, `closest_source_url` is not a citation and must not be
+presented as supporting evidence; `source_url` remains `None`.
 
 ### `SkippedSentence`
 ```python
@@ -399,19 +424,25 @@ def match(self, claims: list[str], chunks: list[Chunk]) -> list[Claim]
   scores, or scores below a configured positive floor: `confidence=0.0`,
   `supported=False`. A price, percentage or duration that differs from one of
   the same kind in the closest sentence is also unsupported. Claim numbers or
-  capitalised names missing from every
-  supplied chunk make the claim unsupported. Negation disagreement with the
-  closest chunk sentence makes it unsupported only when that sentence covers
-  at least 0.8 of the claim. The BM25 index is cached per ordered
-  chunk-content tuple so positions map
-  back correctly.
+  capitalised names missing from every supplied chunk make the claim
+  unsupported. Negation disagreement with the closest chunk sentence makes it
+  unsupported only when that sentence covers at least 0.8 of the claim. The
+  BM25 index is cached per ordered chunk-content tuple so positions map back
+  correctly.
 - `"semantic"` - SentenceTransformer dense cosine similarity. Loads
   `config.model` once at `__init__`. Batch-encodes claims and chunks.
   Computes `(n_claims × n_chunks)` similarity matrix via pure numpy.
   Requires `pip install dokis[semantic]`.
+- Rejection metadata explains decisions without changing them. BM25 reports
+  `low_coverage` first when applicable, then contradiction reasons in check
+  order (`number_missing`, `name_missing`, `amount_conflict`,
+  `negation_mismatch`). `no_overlap` and `no_evidence` have no closest-source
+  context. Semantic rejection uses only `low_similarity`, sets
+  `closest_source_url` to the best chunk, and leaves `closest_sentence` as
+  `None`.
 - Empty claims → returns `[]` immediately. Empty chunks → every claim is
-  preserved as unsupported (`supported=False`, `confidence=0.0`) - claims
-  with no evidence are never dropped.
+  preserved as unsupported (`supported=False`, `confidence=0.0`,
+  `rejections=[no_evidence]`) - claims with no evidence are never dropped.
 - Raises `ValueError` when `len(chunks) > _MAX_CHUNKS` or
   `len(claims) > _MAX_CLAIMS` (overridable via env vars).
 
@@ -556,18 +587,17 @@ Every public method has a test. Every edge case has a test.
 tests/
 ├── conftest.py        ← sample_chunks, strict_config, permissive_config,
 │                         semantic_config, grounded_response fixtures
-├── test_enforcer.py   ← 8 tests - DomainEnforcer
-├── test_extractor.py  ← 9 tests - ClaimExtractor
-├── test_matcher.py    ← 16 tests - ClaimMatcher (BM25 + semantic)
-├── test_scorer.py     ← 6 tests  - ComplianceScorer
-├── test_middleware.py ← 14 tests - ProvenanceMiddleware
-├── test_adapters.py   ← 8 tests  - LangChain + LlamaIndex adapters
-├── test_init.py       ← 7 tests  - module-level API, thread safety, cache
-└── test_config.py     ← 2 tests  - TOML loading, YAML rejection
-└── test_cli.py        ← NEW - 26 tests
+├── test_enforcer.py   ← DomainEnforcer
+├── test_extractor.py  ← ClaimExtractor
+├── test_matcher.py    ← ClaimMatcher (BM25 + semantic)
+├── test_rejections.py ← explainable rejection metadata
+├── test_scorer.py     ← ComplianceScorer
+├── test_middleware.py ← ProvenanceMiddleware
+├── test_adapters.py   ← LangChain + LlamaIndex adapters
+├── test_init.py       ← module-level API, thread safety, cache
+├── test_config.py     ← TOML loading, YAML rejection
+└── test_cli.py        ← CLI input validation and trust reports
 ```
-
-**Total: 112 tests.**
 
 **Rules:**
 - Do not mock `ClaimMatcher` in middleware tests - use real embeddings with
